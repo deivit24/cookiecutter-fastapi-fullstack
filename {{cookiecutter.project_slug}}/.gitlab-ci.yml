@@ -1,0 +1,71 @@
+stages:
+  - lint
+  - test
+
+default:
+  interruptible: true
+
+.backend:
+  image: ghcr.io/astral-sh/uv:python{{ cookiecutter.python_version }}-bookworm-slim
+  variables:
+    UV_CACHE_DIR: $CI_PROJECT_DIR/.uv-cache
+    UV_LINK_MODE: copy
+    PYTHONPATH: $CI_PROJECT_DIR/backend
+  cache:
+    key:
+      files: [backend/uv.lock]
+    paths: [.uv-cache]
+  before_script:
+    - cd backend
+    - uv sync --locked
+
+lint:
+  extends: .backend
+  stage: lint
+  script:
+    - uv run ruff check .
+    - uv run ruff format --check .
+    - uv run mypy app
+
+test:
+  extends: .backend
+  stage: test
+  services:
+    - name: postgres:{{ cookiecutter.postgres_version }}-alpine
+      alias: postgres
+    - name: redis:7-alpine
+      alias: redis
+    - name: cgr.dev/chainguard/minio:latest
+      alias: minio
+      command: ["server", "/data"]
+  variables:
+    # Read by the service containers *and* by the app's settings.
+    SECRET_KEY: ci-only-secret-key-not-used-anywhere-else
+    POSTGRES_HOST: postgres
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: postgres
+    POSTGRES_DB: app
+    REDIS_URL: redis://redis:6379/0
+    MINIO_ROOT_USER: minio
+    MINIO_ROOT_PASSWORD: minio-ci-password
+    S3_ENDPOINT_URL: http://minio:9000
+    S3_PUBLIC_ENDPOINT_URL: http://minio:9000
+    S3_ACCESS_KEY: minio
+    S3_SECRET_KEY: minio-ci-password
+  script:
+    - uv run python -m app.cli ensure-bucket  # also waits until MinIO is up
+    - uv run pytest
+{%- if cookiecutter.use_react_frontend == "y" %}
+
+frontend:
+  stage: lint
+  image: node:24-alpine
+  cache:
+    key:
+      files: [frontend/package-lock.json]
+    paths: [frontend/.npm]
+  script:
+    - cd frontend
+    - npm ci --cache .npm --prefer-offline
+    - npm run build
+{%- endif %}

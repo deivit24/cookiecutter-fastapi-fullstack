@@ -18,6 +18,11 @@
     "y",
     "n"
   ],
+  "ci_tool": [
+    "github",
+    "gitlab",
+    "none"
+  ],
   "python_version": [
     "3.14",
     "3.13"
@@ -39,6 +44,12 @@
       "domain_driven": "domain_driven - app/domains/<users|auth|items|orders>/..."
     },
     "use_react_frontend": "Include a React (Vite + TypeScript) frontend?",
-    "use_flower": "Include Flower (Celery monitoring dashboard)?"
+    "use_flower": "Include Flower (Celery monitoring dashboard)?",
+    "ci_tool": {
+      "__prompt__": "Which CI should run lint + tests?",
+      "github": "GitHub Actions (.github/workflows/ci.yml)",
+      "gitlab": "GitLab CI (.gitlab-ci.yml)",
+      "none": "None"
+    }
   }
 }
