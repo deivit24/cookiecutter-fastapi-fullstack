@@ -5,7 +5,7 @@ FastAPI projects, in the spirit of
 [cookiecutter-django](https://github.com/cookiecutter/cookiecutter-django).
 
 ```bash
-cookiecutter path/to/fullstack-fastapi      # or a git URL
+cookiecutter https://github.com/deivit24/cookiecutter-fastapi-fullstack
 cd my_fastapi_project
 make dev
 make create-superuser username=admin password=change-me-please
