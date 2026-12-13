@@ -148,6 +148,37 @@ Email links point at `FRONTEND_URL` (`/verify-email?token=…`, `/reset-password
 `make test` runs pytest inside the API container, against a separate `<db>_test` database.
 Celery runs tasks inline during tests and emails are captured in memory, so you can assert on them.
 
+{% if cookiecutter.ci_tool == "github" -%}
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`:
+
+| Job | What it does |
+|---|---|
+| Backend lint & type-check | `ruff check`, `ruff format --check`, `mypy` (uses uv, no Docker) |
+| Backend tests | Starts the same Docker Compose stack as `make dev`, then runs `make test` |
+{%- if cookiecutter.use_react_frontend == "y" %}
+| Frontend type-check & build | `npm ci && npm run build` |
+{%- endif %}
+
+`uv.lock` must be committed: CI installs with `uv sync --locked`.
+
+{% elif cookiecutter.ci_tool == "gitlab" -%}
+## Continuous integration
+
+`.gitlab-ci.yml` runs on every pipeline:
+
+| Job | What it does |
+|---|---|
+| `lint` | `ruff check`, `ruff format --check`, `mypy` |
+| `test` | `pytest` against GitLab service containers (Postgres, Redis, MinIO); no Docker-in-Docker needed |
+{%- if cookiecutter.use_react_frontend == "y" %}
+| `frontend` | `npm ci && npm run build` |
+{%- endif %}
+
+`uv.lock` must be committed: CI installs with `uv sync --locked`.
+
+{% endif -%}
 ## Production
 
 The production stack runs on a single server with Docker Compose. Traefik handles HTTPS with

@@ -1,7 +1,7 @@
 """Finalise the generated project.
 
 1. Install the chosen code structure (flat / layered / domain_driven) into backend/app.
-2. Drop optional parts that were not selected (React frontend).
+2. Drop optional parts that were not selected (React frontend, unused CI config).
 3. Fill every `__SECRET__` placeholder in the env files with a fresh random value.
 4. Lock Python dependencies with uv when it is available.
 """
@@ -15,6 +15,7 @@ ROOT = Path.cwd()
 BACKEND = ROOT / "backend"
 STRUCTURE = "{{ cookiecutter.project_structure }}"
 USE_REACT = "{{ cookiecutter.use_react_frontend }}" == "y"
+CI_TOOL = "{{ cookiecutter.ci_tool }}"
 
 
 def install_structure() -> None:
@@ -30,6 +31,13 @@ def install_structure() -> None:
 
 def remove_frontend() -> None:
     shutil.rmtree(ROOT / "frontend", ignore_errors=True)
+
+
+def remove_unused_ci() -> None:
+    if CI_TOOL != "github":
+        shutil.rmtree(ROOT / ".github", ignore_errors=True)
+    if CI_TOOL != "gitlab":
+        (ROOT / ".gitlab-ci.yml").unlink(missing_ok=True)
 
 
 def fill_secrets() -> None:
@@ -56,6 +64,7 @@ def main() -> None:
     install_structure()
     if not USE_REACT:
         remove_frontend()
+    remove_unused_ci()
     fill_secrets()
     lock_dependencies()
     print(

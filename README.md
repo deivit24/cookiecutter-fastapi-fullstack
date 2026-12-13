@@ -26,6 +26,7 @@ make create-superuser username=admin password=change-me-please
 | Local dev | `make dev`: one command, hot reload everywhere, auto-migrate and seed |
 | Production | Docker Compose + Traefik with automatic Let's Encrypt HTTPS |
 | Quality | pytest suite (30 tests) that runs against all three code structures, ruff, mypy, uv |
+| CI (optional) | GitHub Actions or GitLab CI: lint + type-check, tests, frontend build |
 
 ## Options
 
@@ -36,6 +37,7 @@ make create-superuser username=admin password=change-me-please
 | `project_structure` | `layered` · `flat` · `domain_driven` | How the backend code is organized (see below). |
 | `use_react_frontend` | `y` · `n` | `n` gives an API-only project. |
 | `use_flower` | `y` · `n` | Celery monitoring UI. |
+| `ci_tool` | `github` · `gitlab` · `none` | Pipeline that lints and runs the tests. |
 | `python_version` | `3.14` · `3.13` | |
 | `postgres_version` | `17` · `16` | |
 | `domain_name`, `author_*` | | Used for Traefik routes, Let's Encrypt and email defaults. |
