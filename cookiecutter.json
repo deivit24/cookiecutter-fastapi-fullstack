@@ -1,0 +1,44 @@
+{
+  "project_name": "My FastAPI Project",
+  "project_slug": "{{ cookiecutter.project_name.lower().strip().replace(' ', '_').replace('-', '_') }}",
+  "description": "A FastAPI project with SQLModel, Celery, MinIO and Docker.",
+  "author_name": "Your Name",
+  "author_email": "you@example.com",
+  "domain_name": "example.com",
+  "project_structure": [
+    "layered",
+    "flat",
+    "domain_driven"
+  ],
+  "use_react_frontend": [
+    "y",
+    "n"
+  ],
+  "use_flower": [
+    "y",
+    "n"
+  ],
+  "python_version": [
+    "3.14",
+    "3.13"
+  ],
+  "postgres_version": [
+    "17",
+    "16"
+  ],
+  "_copy_without_render": [
+    "frontend/src",
+    "frontend/index.html",
+    "frontend/package-lock.json"
+  ],
+  "__prompts__": {
+    "project_structure": {
+      "__prompt__": "How should the backend code be organised?",
+      "layered": "layered       - app/models, app/services, app/repositories, app/api ...",
+      "flat": "flat          - one module per concern: app/models.py, app/services.py ...",
+      "domain_driven": "domain_driven - app/domains/<users|auth|items|orders>/..."
+    },
+    "use_react_frontend": "Include a React (Vite + TypeScript) frontend?",
+    "use_flower": "Include Flower (Celery monitoring dashboard)?"
+  }
+}

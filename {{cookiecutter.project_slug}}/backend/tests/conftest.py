@@ -1,0 +1,134 @@
+"""Test fixtures.
+
+Tests talk to the app over HTTP (plus the `app.wiring` contract), so the same
+suite runs unchanged against the flat, layered and domain-driven structures.
+They need the docker compose services: run them with `make test`.
+"""
+
+import os
+
+# Must happen before anything imports app.core.config.
+os.environ["ENVIRONMENT"] = "test"
+os.environ["EMAIL_BACKEND"] = "memory"
+os.environ["RATE_LIMIT_ENABLED"] = "false"
+os.environ["REQUIRE_EMAIL_VERIFICATION"] = "true"
+os.environ["S3_BUCKET"] = "test-media"
+if not os.environ.get("POSTGRES_DB", "").endswith("_test"):
+    os.environ["POSTGRES_DB"] = os.environ.get("POSTGRES_DB", "app") + "_test"
+
+import re
+from collections.abc import AsyncIterator
+
+import asyncpg
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlmodel import SQLModel
+
+from app.core.config import settings
+from app.core.db import SessionLocal, engine
+from app.core.email import outbox
+from app.core.redis import redis_client
+from app.core.storage import ensure_bucket
+from app.main import app
+from app.wiring import create_superuser
+
+API = settings.API_V1_PREFIX
+PASSWORD = "correct-horse-battery"
+
+
+@pytest.fixture(scope="session")
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def database(anyio_backend: str) -> AsyncIterator[None]:
+    conn = await asyncpg.connect(
+        host=settings.POSTGRES_HOST,
+        port=settings.POSTGRES_PORT,
+        user=settings.POSTGRES_USER,
+        password=settings.POSTGRES_PASSWORD,
+        database="postgres",
+    )
+    try:
+        exists = await conn.fetchval(
+            "SELECT 1 FROM pg_database WHERE datname = $1", settings.POSTGRES_DB
+        )
+        if not exists:
+            await conn.execute(f'CREATE DATABASE "{settings.POSTGRES_DB}"')
+    finally:
+        await conn.close()
+
+    async with engine.begin() as connection:
+        await connection.run_sync(SQLModel.metadata.drop_all)
+        await connection.run_sync(SQLModel.metadata.create_all)
+    ensure_bucket()
+    yield
+    async with engine.begin() as connection:
+        await connection.run_sync(SQLModel.metadata.drop_all)
+
+
+@pytest.fixture(autouse=True)
+async def clean_state() -> AsyncIterator[None]:
+    yield
+    tables = ", ".join(f'"{t.name}"' for t in SQLModel.metadata.sorted_tables)
+    async with engine.begin() as connection:
+        await connection.execute(text(f"TRUNCATE {tables} CASCADE"))
+    outbox.clear()
+    await redis_client.flushdb()
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as http:
+        yield http
+
+
+# Helpers ---------------------------------------------------------------------------
+
+
+def token_from_last_email() -> str:
+    match = re.search(r"token=([\w.-]+)", outbox[-1].get_content())
+    assert match, "no token link in the last email"
+    return match.group(1)
+
+
+async def register(client: AsyncClient, username: str, *, verify: bool = True) -> dict:
+    response = await client.post(
+        f"{API}/auth/register",
+        json={"username": username, "email": f"{username}@example.com", "password": PASSWORD},
+    )
+    assert response.status_code == 201, response.text
+    if verify:
+        response = await client.post(
+            f"{API}/auth/verify-email", json={"token": token_from_last_email()}
+        )
+        assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def login(client: AsyncClient, username: str, password: str = PASSWORD) -> dict:
+    response = await client.post(
+        f"{API}/auth/login", data={"username": username, "password": password}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def bearer(tokens: dict) -> dict[str, str]:
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+@pytest.fixture
+async def user_headers(client: AsyncClient) -> dict[str, str]:
+    await register(client, "alice")
+    return bearer(await login(client, "alice"))
+
+
+@pytest.fixture
+async def admin_headers(client: AsyncClient) -> dict[str, str]:
+    async with SessionLocal() as session:
+        await create_superuser(session, "admin", "admin@example.com", PASSWORD)
+    return bearer(await login(client, "admin"))

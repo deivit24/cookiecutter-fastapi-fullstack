@@ -1,0 +1,167 @@
+# {{ cookiecutter.project_name }}
+
+{{ cookiecutter.description }}
+
+**Stack:** FastAPI (async) · SQLModel + PostgreSQL · Alembic · Celery + Redis · MinIO (S3) ·
+Mailpit{% if cookiecutter.use_react_frontend == "y" %} · React (Vite + TypeScript){% endif %} · Docker Compose · Traefik
+
+## Quick start
+
+Requirements: Docker and `make`.
+
+```bash
+make dev                                                   # build, start, migrate, seed
+make create-superuser username=admin password=change-me-please
+```
+
+| What            | URL                                   | Notes                              |
+|-----------------|---------------------------------------|------------------------------------|
+| API docs        | http://localhost:8000/api/docs        | interactive Swagger UI             |
+{%- if cookiecutter.use_react_frontend == "y" %}
+| Frontend        | http://localhost:5173                 | hot reload                         |
+{%- endif %}
+| Mailpit         | http://localhost:8025                 | every email sent locally lands here |
+| MinIO console   | http://localhost:9001                 | `minio` / `minio-local-password`   |
+{%- if cookiecutter.use_flower == "y" %}
+| Flower          | http://localhost:5555                 | Celery task monitor                |
+{%- endif %}
+
+`make dev` seeds a demo user (**demo** / **demo-password**), six items and one order.
+Port already in use? Change it in `.env` (e.g. `API_PORT=8001`) and run `make dev` again.
+
+## Everyday commands
+
+Run `make` to list them all.
+
+| Command | What it does |
+|---|---|
+| `make dev` | Build & start everything. Migrations + seed run automatically (the `prestart` service). |
+| `make down` / `make clean` | Stop. `clean` also **deletes** the database and uploaded files. |
+| `make logs s=api` | Follow logs (all services without `s=`). |
+| `make shell` / `make dbshell` | Shell in the API container / `psql`. |
+| `make create-superuser username=… password=… [email=…]` | Create a superuser, or promote an existing user. |
+| `make makemigrations m="add phone"` | Autogenerate a migration after changing models. |
+| `make migrate` | Apply migrations. |
+| `make seed` | Re-run the (idempotent) demo seed. |
+| `make test args="-k orders"` | Run the test-suite inside Docker. |
+| `make lint` / `make format` / `make typecheck` | Ruff and mypy. |
+| `make lock` | Re-lock Python deps after editing `backend/pyproject.toml`. |
+
+## Code structure: `{{ cookiecutter.project_structure }}`
+
+{% if cookiecutter.project_structure == "layered" -%}
+Code is grouped by **technical layer**. Each layer only imports from the layers below it:
+`api → services → repositories → models`.
+
+```
+backend/app/
+├── api/
+│   ├── deps.py            # current user / superuser dependencies
+│   └── routes/            # auth.py, users.py, items.py, orders.py
+├── services/              # business rules + transactions
+├── repositories/          # all SQL queries live here
+├── models/                # SQLModel tables
+├── schemas/               # request/response bodies
+├── tasks/                 # Celery tasks
+├── core/                  # config, db, security, email, storage, rate limiting (shared)
+├── seed.py                # demo data
+└── wiring.py              # registers routers; used by main.py, cli.py, worker.py, alembic
+```
+{%- elif cookiecutter.project_structure == "flat" -%}
+One module per concern: the smallest structure. Split a module into a package when it gets too big.
+
+```
+backend/app/
+├── routes.py              # all HTTP routes
+├── deps.py                # current user / superuser dependencies
+├── services.py            # business rules + transactions
+├── repositories.py        # all SQL queries live here
+├── models.py              # SQLModel tables
+├── schemas.py             # request/response bodies
+├── tasks.py               # Celery tasks
+├── core/                  # config, db, security, email, storage, rate limiting (shared)
+├── seed.py                # demo data
+└── wiring.py              # registers routers; used by main.py, cli.py, worker.py, alembic
+```
+{%- else -%}
+Code is grouped by **business domain**. Each domain owns its whole vertical slice.
+
+```
+backend/app/
+├── domains/
+│   ├── auth/              # registration, verification, tokens, password reset
+│   ├── users/             # profiles, admin user management
+│   ├── items/             # product catalogue
+│   └── orders/            # checkout, stock, order lifecycle
+│       ├── models.py      # SQLModel tables
+│       ├── schemas.py     # request/response bodies
+│       ├── repository.py  # SQL queries
+│       ├── service.py     # business rules + transactions
+│       ├── router.py      # HTTP routes
+│       └── tasks.py       # Celery tasks
+├── core/                  # config, db, security, email, storage, rate limiting (shared)
+├── seed.py                # demo data
+└── wiring.py              # registers routers; used by main.py, cli.py, worker.py, alembic
+```
+{%- endif %}
+
+Rules of thumb:
+- **Routes** parse HTTP and call a service. No business rules in routes.
+- **Services** hold business rules, call `session.commit()`, and dispatch Celery tasks *after* committing.
+- **Repositories** are the only place that builds queries.
+- `app/core` never imports business code.
+
+### Adding a new resource
+
+1. Add the model{% if cookiecutter.project_structure == "domain_driven" %} in a new `domains/<name>/` package{% endif %}, plus schemas, a repository, a service and a router.
+2. Include the router in `app/wiring.py`. That also registers its tables with Alembic.
+3. `make makemigrations m="add <name>"`, review the file in `backend/alembic/versions/`, then `make migrate`.
+
+## Authentication
+
+All endpoints are under `/api/v1/auth`. Tokens are JWTs signed with `SECRET_KEY`.
+
+| Flow | How it works |
+|---|---|
+| Register | `POST /register` creates an unverified user and emails a verification link (Celery → SMTP). |
+| Verify email | `POST /verify-email {token}`. Login is refused until verified (`REQUIRE_EMAIL_VERIFICATION=true`). |
+| Login | `POST /login` (OAuth2 form, `username` = username **or** email) → access token (15 min) + refresh token (14 days). |
+| Refresh | `POST /refresh` **rotates** the refresh token. Re-using an old one revokes every session for that user (theft detection). |
+| Logout | `POST /logout` revokes the refresh token. |
+| Forgot / reset password | `POST /forgot-password` emails a link; `POST /reset-password`. Links are single-use and expire after 60 min. Resetting logs out all sessions. |
+| Rate limiting | Redis-backed limits on login, register, resend, forgot and reset (per IP). Toggle with `RATE_LIMIT_ENABLED`. |
+
+The `/forgot-password` and `/resend-verification` responses are the same whether or not the account
+exists, so they can't be used to discover which emails are registered.
+
+Email links point at `FRONTEND_URL` (`/verify-email?token=…`, `/reset-password?token=…`).
+
+## Files & background jobs
+
+- **Uploads:** `PUT /api/v1/items/{id}/image` stores the file in S3 (MinIO locally). Responses contain
+  short-lived *presigned* URLs, so the bucket stays private.
+- **Celery:** the `worker` sends emails; `beat` runs scheduled jobs (nightly purge of expired refresh tokens).
+  Add schedules in `app/core/celery_app.py`.
+
+## Tests
+
+`make test` runs pytest inside the API container, against a separate `<db>_test` database.
+Celery runs tasks inline during tests and emails are captured in memory, so you can assert on them.
+
+## Production
+
+The production stack runs on a single server with Docker Compose. Traefik handles HTTPS with
+Let's Encrypt certificates.
+
+1. Point DNS for `{{ cookiecutter.domain_name }}`{% if cookiecutter.use_flower == "y" %} and `flower.{{ cookiecutter.domain_name }}`{% endif %} at the server. Open ports 80 and 443.
+2. Copy the project to the server, including `.envs/.production/`. It's git-ignored, so copy it
+   separately (secrets were generated when the project was created).
+3. Edit `.envs/.production/.backend`: fill in the SMTP settings, and the S3 bucket and credentials
+   (create the bucket yourself on AWS).
+4. `make prod-up`. Migrations run automatically before the API starts.
+5. `make prod-create-superuser username=admin password=… email=you@{{ cookiecutter.domain_name }}`
+
+Routing: {% if cookiecutter.use_react_frontend == "y" %}`https://{{ cookiecutter.domain_name }}/api/*` → FastAPI, everything else → the React build (nginx).{% else %}`https://{{ cookiecutter.domain_name }}` → FastAPI.{% endif %}
+{%- if cookiecutter.use_flower == "y" %} Flower runs at `https://flower.{{ cookiecutter.domain_name }}` behind basic auth (`FLOWER_BASIC_AUTH`).{% endif %}
+
+The app refuses to start in production if `SECRET_KEY` or `POSTGRES_PASSWORD` still has its default value.
