@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, isLoggedIn, logout, onAuthChange, type User } from "./api";
 import { ForgotPassword, Login, Register, ResetPassword, VerifyEmail } from "./pages/auth";
+import { Chat } from "./pages/chat";
 import { Home } from "./pages/home";
 import { Link, navigate, usePath } from "./router";
 
@@ -25,7 +26,13 @@ export function App() {
     return onAuthChange(load);
   }, []);
 
+  // "/" is a new chat and "/c/<id>" an existing one, once signed in.
+  const chatId = path.startsWith("/c/") ? path.slice(3) : null;
+  const isChat = path === "/" || chatId !== null;
   const Page = routes[path] ?? NotFound;
+  let page: React.JSX.Element;
+  if (isChat) page = isLoggedIn() ? <Chat conversationId={chatId} /> : <Home />;
+  else page = <Page />;
   return (
     <>
       <header className="topbar">
@@ -48,9 +55,7 @@ export function App() {
           )}
         </nav>
       </header>
-      <main>
-        {path === "/" ? <Home username={user?.username ?? null} /> : <Page />}
-      </main>
+      <main className={isChat && isLoggedIn() ? "full" : undefined}>{page}</main>
     </>
   );
 }

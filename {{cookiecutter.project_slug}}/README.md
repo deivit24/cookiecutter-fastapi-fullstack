@@ -57,13 +57,13 @@ Code is grouped by **technical layer**. Each layer only imports from the layers 
 backend/app/
 ├── api/
 │   ├── deps.py            # current user / superuser dependencies
-│   └── routes/            # auth.py, users.py
+│   └── routes/            # auth.py, users.py, llm.py, conversations.py
 ├── services/              # business rules + transactions
 ├── repositories/          # all SQL queries live here
 ├── models/                # SQLModel tables
 ├── schemas/               # request/response bodies
 ├── tasks/                 # Celery tasks
-├── core/                  # config, db, security, email, storage, rate limiting (shared)
+├── core/                  # config, db, security, email, storage, rate limiting, llm, sse (shared)
 ├── seed.py                # demo data
 └── wiring.py              # registers routers; used by main.py, cli.py, worker.py, alembic
 ```
@@ -90,6 +90,8 @@ Code is grouped by **business domain**. Each domain owns its whole vertical slic
 backend/app/
 ├── domains/
 │   ├── auth/              # registration, verification, tokens, password reset
+│   ├── chat/              # conversations, messages, streamed replies (+ prompt.py)
+│   ├── llm/               # model list, LLM health check
 │   └── users/             # profiles, admin user management
 │       ├── models.py      # SQLModel tables
 │       ├── schemas.py     # request/response bodies
@@ -150,12 +152,30 @@ Every model call goes through `app/core/llm.py` (the LiteLLM SDK). Two modes:
 - `EMBEDDING_DIMENSIONS` must match `LLM_EMBEDDING_MODEL`; `/health/llm` reports a mismatch.
 - Routing, fallbacks, budgets and per-key limits belong in the proxy config, not in this app.
 
+## Chat
+
+Conversations live under `/api/v1/conversations` and belong to one user (others get a 404).
+
+- `POST /conversations/{id}/messages {content, model?}` streams the reply as server-sent events:
+  `message.created`, then `delta` events, then `usage` and `done` (or one `error` with a `code`
+  such as `context_window` or `rate_limited`).
+- The question and an empty `streaming` reply are saved before the stream starts. The reply is
+  saved again when the stream ends, including when it is stopped
+  (`POST .../messages/{mid}/stop`) or the client disconnects: the text written so far is kept
+  as `cancelled`.
+- History is fitted into the model's context window, newest first, keeping `LLM_RESPONSE_TOKENS`
+  free for the answer. Unknown proxy aliases use `LLM_CONTEXT_WINDOW`.
+- Titles are written by a Celery task with `LLM_TITLE_MODEL` after the first reply.
+- Sending is limited to `CHAT_MESSAGES_PER_MINUTE` per user.
+
 ## Files & background jobs
 
 - **Uploads:** `app/core/storage.py` stores files in S3 (MinIO locally). Hand out short-lived
   *presigned* URLs, so the bucket stays private.
-- **Celery:** the `worker` sends emails; `beat` runs scheduled jobs (nightly purge of expired refresh tokens).
-  Add schedules in `app/core/celery_app.py`.
+- **Celery:** the `worker` consumes the `default` queue (emails, cleanup) and the `llm` queue
+  (conversation titles), set with `-Q default,llm`. `beat` runs scheduled jobs: the nightly purge of
+  expired refresh tokens, and every 5 minutes marks chat replies stuck in `streaming` as failed.
+  Queues are set in `task_routes` in `app/core/celery_app.py`, next to the schedules.
 
 ## Tests
 

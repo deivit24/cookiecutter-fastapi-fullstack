@@ -21,10 +21,23 @@ celery_app.conf.update(
     # In tests, run tasks inline so their effects can be asserted.
     task_always_eager=settings.ENVIRONMENT == "test",
     task_eager_propagates=True,
+    # Workers pick queues with -Q: `default,llm` for the main worker (see compose files).
+    # Exact names win over patterns, so the chat cleanup job stays off the LLM queue.
+    task_routes={
+        "chat.purge_orphan_streams": {"queue": "default"},
+        "documents.*": {"queue": "ingest"},
+        "chat.*": {"queue": "llm"},
+        "*": {"queue": "default"},
+    },
+    task_default_queue="default",
     beat_schedule={
         "purge-expired-refresh-tokens": {
             "task": "auth.purge_expired_refresh_tokens",
             "schedule": crontab(hour=3, minute=0),
+        },
+        "purge-orphan-streams": {
+            "task": "chat.purge_orphan_streams",
+            "schedule": crontab(minute="*/5"),
         },
     },
 )

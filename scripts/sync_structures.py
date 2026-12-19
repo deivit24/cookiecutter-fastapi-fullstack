@@ -23,19 +23,29 @@ LAYERED = STRUCTURES / "layered"
 MAPPING: dict[str, tuple[str, str]] = {
     "models/user.py": ("domains/users/models.py", "models.py"),
     "models/auth.py": ("domains/auth/models.py", "models.py"),
+    "models/conversation.py": ("domains/chat/models.py", "models.py"),
     "schemas/user.py": ("domains/users/schemas.py", "schemas.py"),
     "schemas/auth.py": ("domains/auth/schemas.py", "schemas.py"),
     "schemas/llm.py": ("domains/llm/schemas.py", "schemas.py"),
+    "schemas/conversation.py": ("domains/chat/schemas.py", "schemas.py"),
+    "schemas/chat.py": ("domains/chat/schemas.py", "schemas.py"),
     "repositories/user.py": ("domains/users/repository.py", "repositories.py"),
     "repositories/refresh_token.py": ("domains/auth/repository.py", "repositories.py"),
+    "repositories/conversation.py": ("domains/chat/repository.py", "repositories.py"),
+    "repositories/message.py": ("domains/chat/repository.py", "repositories.py"),
     "tasks/auth.py": ("domains/auth/tasks.py", "tasks.py"),
+    "tasks/chat.py": ("domains/chat/tasks.py", "tasks.py"),
     "services/auth.py": ("domains/auth/service.py", "services.py"),
     "services/user.py": ("domains/users/service.py", "services.py"),
     "services/llm.py": ("domains/llm/service.py", "services.py"),
+    "services/prompt.py": ("domains/chat/prompt.py", "services.py"),
+    "services/conversation.py": ("domains/chat/service.py", "services.py"),
+    "services/chat.py": ("domains/chat/service.py", "services.py"),
     "api/deps.py": ("domains/auth/deps.py", "deps.py"),
     "api/routes/auth.py": ("domains/auth/router.py", "routes.py"),
     "api/routes/users.py": ("domains/users/router.py", "routes.py"),
     "api/routes/llm.py": ("domains/llm/router.py", "routes.py"),
+    "api/routes/conversations.py": ("domains/chat/router.py", "routes.py"),
     "seed.py": ("seed.py", "seed.py"),
     "wiring.py": ("wiring.py", "wiring.py"),
 }
@@ -57,6 +67,7 @@ DDD_PACKAGES = {
     "domains/auth/__init__.py": "Authentication: registration, email verification, tokens, "
     "password reset.",
     "domains/llm/__init__.py": "LLM: model catalogue and endpoint health (calls: app.core.llm).",
+    "domains/chat/__init__.py": "Chat: conversations, messages, streamed replies (SSE) and titles.",
 }
 
 FLAT_DOCSTRINGS = {

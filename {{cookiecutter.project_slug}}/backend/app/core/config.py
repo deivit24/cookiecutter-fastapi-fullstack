@@ -40,8 +40,9 @@ class Settings(BaseSettings):
     PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 60
     REQUIRE_EMAIL_VERIFICATION: bool = True
 
-    # Rate limiting (auth endpoints)
+    # Rate limiting (auth endpoints per IP, chat endpoints per user)
     RATE_LIMIT_ENABLED: bool = True
+    CHAT_MESSAGES_PER_MINUTE: int = 20
 
     # URLs
     FRONTEND_URL: str = "http://localhost:5173"
@@ -88,6 +89,7 @@ class Settings(BaseSettings):
     LLM_REQUEST_TIMEOUT: float = 120
     LLM_MAX_RETRIES: int = 2
     LLM_CONTEXT_WINDOW: int = 8192  # fallback when LiteLLM doesn't know the model
+    LLM_RESPONSE_TOKENS: int = 2048  # kept free in the context window for the answer
     RAG_TOP_K: int = 8
     RAG_MIN_SCORE: float = 0.0
     RAG_HYBRID_SEARCH: bool = {{ "True" if cookiecutter.use_hybrid_search == "y" else "False" }}

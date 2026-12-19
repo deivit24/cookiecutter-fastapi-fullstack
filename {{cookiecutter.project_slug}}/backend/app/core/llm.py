@@ -21,8 +21,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 import json
 import logging
-from collections.abc import AsyncIterator, Iterator
+import math
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -47,6 +49,9 @@ logger = logging.getLogger(__name__)
 
 type ChatMessage = dict[str, Any]
 
+# Sent when LLM_API_KEY is blank. A proxy without a master key accepts any key, but LiteLLM's
+# `litellm_proxy/` client refuses to send a request with none ("Missing credentials").
+NO_KEY_PLACEHOLDER = "no-key"
 MODELS_CACHE_KEY = "llm:models"
 MODELS_CACHE_SECONDS = 300
 MODELS_TIMEOUT_SECONDS = 10
@@ -64,7 +69,10 @@ def _common(user_id: str | None) -> dict[str, Any]:
         "num_retries": settings.LLM_MAX_RETRIES,
     }
     if settings.LLM_API_BASE:
-        kwargs |= {"api_base": settings.LLM_API_BASE, "api_key": settings.LLM_API_KEY}
+        kwargs |= {
+            "api_base": settings.LLM_API_BASE,
+            "api_key": settings.LLM_API_KEY or NO_KEY_PLACEHOLDER,
+        }
     if user_id:
         kwargs["user"] = user_id  # the proxy attributes spend per end user
     return kwargs
@@ -100,7 +108,7 @@ async def stream_chat(
     model: str | None = None,
     user_id: str | None = None,
     **params: Any,
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any]:
     """Yield LiteLLM stream chunks. The last one carries `usage`."""
     with _translate_errors():
         response = await litellm.acompletion(
@@ -113,6 +121,61 @@ async def stream_chat(
         )
         async for chunk in response:
             yield chunk
+
+
+@dataclass(frozen=True)
+class Usage:
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: float | None
+
+
+def chunk_text(chunk: Any) -> str:
+    """The text a `stream_chat` chunk adds to the reply ("" for role or usage-only chunks)."""
+    choices = getattr(chunk, "choices", None)
+    delta = getattr(choices[0], "delta", None) if choices else None
+    return getattr(delta, "content", None) or ""
+
+
+def chunk_usage(chunk: Any, *, model: str | None = None) -> Usage | None:
+    """Token usage and cost carried by a `stream_chat` chunk (the last one), else None.
+
+    Cost comes from LiteLLM (the proxy's `x-litellm-response-cost`, or the SDK's own pricing)
+    and, failing that, from the model cost map. Proxy aliases it doesn't know get None.
+    """
+    usage = getattr(chunk, "usage", None)
+    if usage is None:
+        return None
+    prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
+    completion_tokens = getattr(usage, "completion_tokens", 0) or 0
+    hidden = getattr(chunk, "_hidden_params", None) or {}
+    cost = _finite(hidden.get("response_cost"))
+    if cost is None:
+        cost = _finite(getattr(usage, "cost", None))
+    if cost is None:
+        cost = token_cost(prompt_tokens, completion_tokens, model=model)
+    return Usage(prompt_tokens, completion_tokens, cost)
+
+
+def token_cost(
+    prompt_tokens: int, completion_tokens: int, *, model: str | None = None
+) -> float | None:
+    """USD cost of a call from LiteLLM's model cost map, or None for unknown models."""
+    try:
+        prompt_cost, completion_cost = litellm.cost_per_token(
+            model=model or settings.LLM_CHAT_MODEL,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+    except Exception:
+        return None
+    return _finite(prompt_cost + completion_cost)
+
+
+def _finite(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
 
 
 async def complete(

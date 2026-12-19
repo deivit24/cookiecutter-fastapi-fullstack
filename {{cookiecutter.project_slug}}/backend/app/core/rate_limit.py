@@ -2,6 +2,9 @@
 
 Usage:
     @router.post("/login", dependencies=[Depends(RateLimit("login", limit=5, window=60))])
+
+`RateLimit` counts per client IP. To count per signed-in user instead, call `check()` with the
+user's id from a dependency that knows the current user (see `UserRateLimit` in the API deps).
 """
 
 from fastapi import HTTPException, Request, status
@@ -17,10 +20,13 @@ class RateLimit:
         self.window = window
 
     async def __call__(self, request: Request) -> None:
+        await self.check(request.client.host if request.client else "unknown")
+
+    async def check(self, identity: str) -> None:
+        """Count one request for `identity`; raise 429 once it is over the limit."""
         if not settings.RATE_LIMIT_ENABLED:
             return
-        client = request.client.host if request.client else "unknown"
-        key = f"ratelimit:{self.scope}:{client}"
+        key = f"ratelimit:{self.scope}:{identity}"
         async with redis_client.pipeline(transaction=True) as pipe:
             pipe.incr(key)
             pipe.expire(key, self.window, nx=True)
