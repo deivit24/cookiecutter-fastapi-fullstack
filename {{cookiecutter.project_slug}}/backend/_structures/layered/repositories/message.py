@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime
 
+import sqlalchemy as sa
 from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.models.conversation import Message, MessageRole, MessageStatus
+from app.models.conversation import Message, MessageStatus
 
 
 class MessageRepository:
@@ -33,21 +34,45 @@ class MessageRepository:
         )
         return list(result.all())
 
-    async def recent_history(self, conversation_id: uuid.UUID, limit: int) -> list[Message]:
-        """The last `limit` messages worth sending back to the model, newest first.
-
-        Failed and empty replies are left out; a stopped reply keeps the text it got to.
-        """
+    async def latest(self, conversation_id: uuid.UUID) -> Message | None:
+        """The newest message: the leaf of the branch a new message continues by default."""
         result = await self.session.exec(
             select(Message)
-            .where(
-                Message.conversation_id == conversation_id,
-                col(Message.role).in_([MessageRole.USER, MessageRole.ASSISTANT]),
-                col(Message.status).in_([MessageStatus.COMPLETE, MessageStatus.CANCELLED]),
-                Message.content != "",
-            )
+            .where(Message.conversation_id == conversation_id)
             .order_by(col(Message.created_at).desc())
-            .limit(limit)
+            .limit(1)
+        )
+        return result.first()
+
+    async def branch(
+        self,
+        conversation_id: uuid.UUID,
+        leaf_id: uuid.UUID,
+        *,
+        limit: int,
+        stop_at: uuid.UUID | None = None,
+    ) -> list[Message]:
+        """`leaf_id` and its ancestors, newest first: at most `limit` of them.
+
+        The walk ends at the root, or at `stop_at` (which is included) when it is on the way.
+        """
+        start = (
+            sa.select(
+                col(Message.id).label("id"),
+                col(Message.parent_id).label("parent_id"),
+                sa.literal(0).label("depth"),
+            )
+            .where(col(Message.id) == leaf_id, col(Message.conversation_id) == conversation_id)
+            .cte("branch", recursive=True)
+        )
+        step = sa.select(
+            col(Message.id), col(Message.parent_id), (start.c.depth + 1).label("depth")
+        ).where(col(Message.id) == start.c.parent_id, start.c.depth < limit - 1)
+        if stop_at is not None:
+            step = step.where(start.c.id != stop_at)
+        walk = start.union_all(step)
+        result = await self.session.exec(
+            select(Message).join(walk, col(Message.id) == walk.c.id).order_by(walk.c.depth)
         )
         return list(result.all())
 

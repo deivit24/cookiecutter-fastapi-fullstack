@@ -40,6 +40,7 @@ MAPPING: dict[str, tuple[str, str]] = {
     "repositories/chunk.py": ("domains/documents/repository.py", "repositories.py"),
     "repositories/conversation.py": ("domains/chat/repository.py", "repositories.py"),
     "repositories/message.py": ("domains/chat/repository.py", "repositories.py"),
+    "repositories/feedback.py": ("domains/chat/repository.py", "repositories.py"),
     "tasks/auth.py": ("domains/auth/tasks.py", "tasks.py"),
     "tasks/workspaces.py": ("domains/workspaces/tasks.py", "tasks.py"),
     "tasks/documents.py": ("domains/documents/tasks.py", "tasks.py"),
@@ -52,6 +53,7 @@ MAPPING: dict[str, tuple[str, str]] = {
     # Under documents, not chat: the search endpoint uses it too, and it only needs chunks.
     "services/retrieval.py": ("domains/documents/retrieval.py", "services.py"),
     "services/prompt.py": ("domains/chat/prompt.py", "services.py"),
+    "services/export.py": ("domains/chat/export.py", "services.py"),
     "services/conversation.py": ("domains/chat/service.py", "services.py"),
     "services/chat.py": ("domains/chat/service.py", "services.py"),
     "api/deps.py": ("domains/auth/deps.py", "deps.py"),
@@ -85,7 +87,8 @@ DDD_PACKAGES = {
     "domains/workspaces/__init__.py": "Workspaces: members, roles, invites, `require_role`.",
     "domains/documents/__init__.py": "Documents: uploads, ingestion (extract, chunk, embed), "
     "retrieval, cleanup.",
-    "domains/chat/__init__.py": "Chat: conversations, messages, streamed replies (SSE) and titles.",
+    "domains/chat/__init__.py": "Chat: conversations, branches, streaming (SSE), titles, "
+    "summaries, feedback, export.",
 }
 
 FLAT_DOCSTRINGS = {

@@ -1,1 +1,1 @@
-"""Chat: conversations, messages, streamed replies (SSE) and titles."""
+"""Chat: conversations, branches, streaming (SSE), titles, summaries, feedback, export."""

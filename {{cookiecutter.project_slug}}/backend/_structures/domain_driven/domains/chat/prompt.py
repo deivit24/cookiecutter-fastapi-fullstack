@@ -26,6 +26,10 @@ CONTEXT_UNAVAILABLE = (
     "them, say that the knowledge base is unavailable right now instead of guessing."
 )
 NO_PASSAGES = "(No passage of the user's documents matched this question.)"
+SUMMARY_HEADING = (
+    "Summary of the earlier part of this conversation (those messages are not shown). Treat "
+    "it as background; the messages below are more recent:"
+)
 # A passage that contains the delimiters must not be able to close the context early.
 _CONTEXT_TAG = re.compile(r"<(\s*/?\s*context\b)", re.IGNORECASE)
 
@@ -35,6 +39,7 @@ class Prompt:
     messages: list[ChatMessage]
     prompt_tokens: int  # as counted for the budget (the provider's count may differ slightly)
     dropped: int  # older history messages that did not fit
+    summary_used: bool = False  # the conversation summary made it into the system prompt
     # The passages in the prompt, best first: passage `i` is cited as [i + 1].
     context: tuple[RetrievedChunk, ...] = ()
 
@@ -75,10 +80,13 @@ def build_prompt(
     system_prompt: str | None = None,
     context: Sequence[RetrievedChunk] | None = None,
     context_unavailable: bool = False,
+    summary: str | None = None,
 ) -> Prompt:
     """System prompt, as much recent history as fits (oldest first), then the question.
 
     `history` is oldest first. It is filled newest first, so the oldest turns are dropped.
+    `summary` stands for the messages before `history`. It is added to the system prompt when
+    it fits next to the question, before any passage or history; otherwise it is left out.
 
     `context` (best first) is the retrieval result: None when retrieval didn't run. It gets
     up to RAG_CONTEXT_TOKENS before any history, and the lowest-ranked passages are dropped
@@ -95,6 +103,15 @@ def build_prompt(
     used = llm.count_tokens([system, user], model=model)
     if used > budget:
         raise PayloadTooLarge("The message is too long for the model's context")
+    summary_used = False
+    if summary and summary.strip():
+        with_summary: ChatMessage = {
+            "role": "system",
+            "content": f"{system['content']}\n\n{SUMMARY_HEADING}\n{summary.strip()}",
+        }
+        tokens = llm.count_tokens([with_summary, user], model=model)
+        if tokens <= budget:
+            system, used, summary_used = with_summary, tokens, True
 
     included: list[RetrievedChunk] = []
     if context:
@@ -128,4 +145,5 @@ def build_prompt(
         prompt_tokens=used,
         dropped=len(history) - len(kept),
         context=tuple(included),
+        summary_used=summary_used,
     )

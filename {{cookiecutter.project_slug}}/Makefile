@@ -22,7 +22,9 @@ help: ## Show this help
 # ---- Local development -------------------------------------------------------------
 
 dev: ## Build & start everything (migrates + seeds automatically)
-	$(COMPOSE) up -d --build --wait
+	@# --renew-anon-volumes: the frontend's node_modules volume is refreshed from the image, so a
+	@# dependency added to package.json since the last `make dev` is there.
+	$(COMPOSE) up -d --build --wait --renew-anon-volumes
 	@echo ""
 	@echo "  API docs     http://localhost:$(API_PORT)/api/docs"
 {%- if cookiecutter.use_react_frontend == "y" %}

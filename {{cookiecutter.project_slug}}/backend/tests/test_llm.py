@@ -67,6 +67,36 @@ def completion_response(text: str) -> Any:
 # The wrapper -----------------------------------------------------------------------
 
 
+async def test_rerank_goes_through_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.types.rerank import RerankResponse
+
+    monkeypatch.setattr(settings, "RERANK_MODEL", "test-rerank")
+    results = [
+        {"index": 2, "relevance_score": 0.8},
+        {"index": 2, "relevance_score": 0.7},  # a repeat: skipped
+        {"index": 9, "relevance_score": 0.6},  # not one of the documents: skipped
+        {"index": 0, "relevance_score": 0.1},
+    ]
+    calls = record_calls(monkeypatch, "arerank", RerankResponse(id="r", results=results))
+
+    ranked = await llm.rerank("q", ["a", "b", "c"], top_n=3, user_id="u1")
+
+    assert ranked == [llm.Ranked(2, 0.8), llm.Ranked(0, 0.1)]
+    [kwargs] = calls
+    assert kwargs["model"] == "litellm_proxy/test-rerank"
+    assert (kwargs["query"], kwargs["documents"], kwargs["top_n"]) == ("q", ["a", "b", "c"], 3)
+    assert (kwargs["api_base"], kwargs["api_key"]) == (settings.LLM_API_BASE, "test-key")
+
+
+async def test_rerank_errors_are_translated(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(BadRequest):  # no RERANK_MODEL
+        await llm.rerank("q", ["a"], top_n=1)
+    monkeypatch.setattr(settings, "RERANK_MODEL", "test-rerank")
+    record_calls(monkeypatch, "arerank", litellm.RateLimitError("slow", "cohere", "test-rerank"))
+    with pytest.raises(TooManyRequests):
+        await llm.rerank("q", ["a"], top_n=1)
+
+
 async def test_complete_goes_through_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = record_calls(monkeypatch, "acompletion", completion_response("hello"))
     text = await llm.complete([{"role": "user", "content": "hi"}], user_id="u1", max_tokens=5)

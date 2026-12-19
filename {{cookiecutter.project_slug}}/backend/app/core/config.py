@@ -96,7 +96,10 @@ class Settings(BaseSettings):
     RAG_MIN_SCORE: float = 0.0
     RAG_CONTEXT_TOKENS: int = 3000  # prompt budget for retrieved passages; the rest is history
     RAG_HYBRID_SEARCH: bool = {{ "True" if cookiecutter.use_hybrid_search == "y" else "False" }}
-    RERANK_MODEL: str | None = None  # set to rerank retrieved chunks
+    RERANK_MODEL: str | None = None  # set to rerank retrieved chunks (through the proxy's /rerank)
+    # Rewrite follow-ups ("and the second one?") into a standalone search query with
+    # LLM_TITLE_MODEL before retrieval. Better recall in long chats, one more completion each.
+    RAG_REWRITE_QUESTIONS: bool = False
     CHUNK_TOKENS: int = 800
     CHUNK_OVERLAP_TOKENS: int = 100
     EMBEDDING_BATCH_SIZE: int = 64  # texts per embedding request

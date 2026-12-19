@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.domains.auth.router import auth_router
-from app.domains.chat.router import conversations_router
+from app.domains.chat.router import conversations_router, messages_router
 from app.domains.documents.router import documents_router
 from app.domains.llm.router import llm_router
 from app.domains.users.models import User
@@ -23,6 +23,7 @@ for router in (
     users_router,
     llm_router,
     conversations_router,
+    messages_router,
     workspaces_router,
     documents_router,
 ):

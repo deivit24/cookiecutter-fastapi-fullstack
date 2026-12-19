@@ -13,6 +13,7 @@ from app.routes import (
     conversations_router,
     documents_router,
     llm_router,
+    messages_router,
     users_router,
     workspaces_router,
 )
@@ -25,6 +26,7 @@ for router in (
     users_router,
     llm_router,
     conversations_router,
+    messages_router,
     workspaces_router,
     documents_router,
 ):

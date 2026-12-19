@@ -1,37 +1,54 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useNavigate } from "react-router";
 import {
   api,
   ApiError,
+  download,
   openDocument,
   stream,
   type ChatEvent,
-  type Citation,
   type ChatMessage,
+  type Citation,
   type Conversation,
   type ConversationDetail,
-  type ModelList,
-  type Page,
+  type Feedback,
   type Workspace,
 } from "../api";
-import { Link, useNavigate } from "react-router";
+import {
+  childrenByParent,
+  currentPath,
+  forkKey,
+  renameChoice,
+  renameMessage,
+  siblingPosition,
+  type Choices,
+} from "../branches";
 import { citationLabel, Markdown } from "../markdown";
-import { useWorkspaces } from "../queries";
+import { keys, useModels, useWorkspaces } from "../queries";
+import { conversationTitle, Sidebar } from "../sidebar";
 
 const TITLE_RETRY_MS = 3000; // titles are written by a background task after the first reply
 
 type Streaming = { conversationId: string; assistantId: string | null; abort: AbortController };
+// What a stream adds before the server names it: a question (not when regenerating) and a reply.
+type Drafts = { user: ChatMessage | null; assistant: ChatMessage };
+
+let draftCount = 0;
+const isDraft = (id: string) => id.startsWith("local-");
 
 export function Chat({ conversationId }: { conversationId: string | null }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const workspaces = useWorkspaces().data ?? [];
+  const models = useModels();
   // New chats: the workspace picked in the composer ("" = none). Existing ones: theirs.
   const [workspaceId, setWorkspaceId] = useState("");
   // Search the workspace's documents for each message (sent as `use_kb`).
   const [useKb, setUseKb] = useState(true);
-  const [conversationWorkspace, setConversationWorkspace] = useState<string | null>(null);
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [models, setModels] = useState<ModelList | null>(null);
+  const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]); // every branch
+  const [choices, setChoices] = useState<Choices>({}); // which sibling each fork shows
   const [model, setModel] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreamingState] = useState<Streaming | null>(null);
@@ -39,40 +56,23 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
   // A conversation created by the first send: its messages are already on screen.
   const justCreated = useRef<string | null>(null);
 
+  const tree = useMemo(() => childrenByParent(messages), [messages]);
+  const path = useMemo(() => currentPath(messages, choices), [messages, choices]);
+
   const setStreaming = (next: Streaming | null) => {
     streamingRef.current = next;
     setStreamingState(next);
   };
+  const showError = useCallback((message: string) => setError(message), []);
 
-  const loadConversations = useCallback(
-    () =>
-      api<Page<Conversation>>("/conversations?limit=100").then(
-        (page) => {
-          setConversations(page.items);
-          return page.items;
-        },
-        (e: Error) => {
-          setError(e.message);
-          return [];
-        },
-      ),
-    [],
-  );
+  useEffect(() => {
+    if (models.data) setModel((current) => current || models.data.default);
+    if (models.error) setError(`Could not load models: ${models.error.message}`);
+  }, [models.data, models.error]);
 
   // Closing the stream (leaving the page, opening another conversation) cancels the reply on
   // the server, which keeps the text written so far.
   useEffect(() => () => streamingRef.current?.abort.abort(), []);
-
-  useEffect(() => {
-    loadConversations();
-    api<ModelList>("/models").then(
-      (list) => {
-        setModels(list);
-        setModel((current) => current || list.default);
-      },
-      (e: Error) => setError(`Could not load models: ${e.message}`),
-    );
-  }, [loadConversations]);
 
   useEffect(() => {
     setError(null);
@@ -80,17 +80,19 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
     if (current && current.conversationId !== conversationId) current.abort.abort();
     if (conversationId === null) {
       setMessages([]);
-      setConversationWorkspace(null);
+      setChoices({});
+      setConversation(null);
       return;
     }
     if (justCreated.current === conversationId) return;
     let stale = false;
     api<ConversationDetail>(`/conversations/${conversationId}`).then(
-      (detail) => {
+      ({ messages: loaded, ...detail }) => {
         if (stale) return;
-        setMessages(detail.messages);
+        setMessages(loaded);
+        setChoices({});
         setModel(detail.model);
-        setConversationWorkspace(detail.workspace_id);
+        setConversation(detail);
       },
       (e: Error) => {
         if (stale) return;
@@ -105,49 +107,46 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
   const patchMessage = (id: string, change: (m: ChatMessage) => Partial<ChatMessage>) =>
     setMessages((list) => list.map((m) => (m.id === id ? { ...m, ...change(m) } : m)));
 
-  async function send(content: string) {
-    setError(null);
-    let id = conversationId;
-    if (id === null) {
-      const created = await api<Conversation>("/conversations", {
-        method: "POST",
-        json: { model, workspace_id: workspaceId || null },
-      });
-      id = created.id;
-      setConversationWorkspace(created.workspace_id);
-      justCreated.current = id;
-      setConversations((list) => [created, ...list]);
-      navigate(`/c/${id}`);
-    }
-    // Placeholders until the server sends the real ids in `message.created`.
-    let userId = `local-user-${Date.now()}`;
-    let assistantId = `local-assistant-${Date.now()}`;
-    const now = new Date().toISOString();
-    setMessages((list) => [
-      ...list,
-      draft(userId, "user", content, "complete", now),
-      draft(assistantId, "assistant", "", "streaming", now),
-    ]);
+  const renameDraft = (from: string, to: string) => {
+    setMessages((list) => renameMessage(list, from, to));
+    setChoices((current) => renameChoice(current, from, to));
+  };
+
+  async function refreshTitle(id: string) {
+    await queryClient.invalidateQueries({ queryKey: keys.conversations });
+    if (conversation?.title) return;
+    setTimeout(async () => {
+      await queryClient.invalidateQueries({ queryKey: keys.conversations });
+      const fresh = await api<ConversationDetail>(`/conversations/${id}`).catch(() => null);
+      if (fresh) setConversation((c) => (c?.id === id ? { ...c, title: fresh.title } : c));
+    }, TITLE_RETRY_MS);
+  }
+
+  // Run one reply's stream: drafts show at once and get their real ids from `message.created`.
+  async function run(id: string, url: string, body: object, drafts: Drafts) {
+    let userId = drafts.user?.id ?? null;
+    let assistantId = drafts.assistant.id;
+    setMessages((list) => [...list, ...(drafts.user ? [drafts.user] : []), drafts.assistant]);
+    setChoices((current) => ({
+      ...current,
+      ...(drafts.user ? { [forkKey(drafts.user)]: drafts.user.id } : {}),
+      [forkKey(drafts.assistant)]: drafts.assistant.id,
+    }));
     const abort = new AbortController();
     setStreaming({ conversationId: id, assistantId: null, abort });
     let finished = false;
     try {
-      const events = stream<ChatEvent>(`/conversations/${id}/messages`, {
-        json: { content, model, use_kb: useKb },
-        signal: abort.signal,
-      });
-      for await (const { event, data } of events) {
+      for await (const { event, data } of stream<ChatEvent>(url, { json: body, signal: abort.signal })) {
         if (event === "message.created") {
-          const [oldUser, oldAssistant] = [userId, assistantId];
+          if (userId) renameDraft(userId, data.user_message_id);
+          renameDraft(assistantId, data.assistant_message_id);
           [userId, assistantId] = [data.user_message_id, data.assistant_message_id];
-          patchMessage(oldUser, () => ({ id: userId }));
-          patchMessage(oldAssistant, () => ({ id: assistantId }));
           setStreaming({ conversationId: id, assistantId, abort });
         } else if (event === "retrieval") {
           patchMessage(assistantId, () =>
             data.status === "ok"
               ? { citations: data.citations }
-              : { notice: data.message ?? "The knowledge base could not be searched" },
+              : { retrieval_error: data.message ?? "The knowledge base could not be searched" },
           );
         } else if (event === "delta") {
           patchMessage(assistantId, (m) => ({ content: m.content + data.text }));
@@ -167,15 +166,84 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
         patchMessage(assistantId, () => ({ status: "cancelled" }));
       } else {
         // Refused before streaming (404, 413, 429...): nothing was saved, so drop the drafts.
-        setMessages((list) => list.filter((m) => m.id !== userId && m.id !== assistantId));
+        const drop = new Set([userId, assistantId]);
+        setMessages((list) => list.filter((m) => !drop.has(m.id)));
         setError((e as Error).message);
+        throw e;
       }
     } finally {
       setStreaming(null);
       justCreated.current = null;
-      const fresh = await loadConversations();
-      if (!fresh.find((c) => c.id === id)?.title) setTimeout(loadConversations, TITLE_RETRY_MS);
+      await refreshTitle(id);
     }
+  }
+
+  // `parent`: the reply the question follows (null: a new first message). Leaving it out
+  // continues the branch on screen.
+  async function send(content: string, parent?: string | null) {
+    setError(null);
+    let id = conversationId;
+    if (id === null) {
+      const created = await api<Conversation>("/conversations", {
+        method: "POST",
+        json: { model, workspace_id: workspaceId || null },
+      });
+      id = created.id;
+      setConversation(created);
+      justCreated.current = id;
+      navigate(`/c/${id}`);
+    }
+    const last = path.at(-1);
+    const parentId = parent !== undefined ? parent : last?.role === "assistant" ? last.id : null;
+    const user = draft("user", content, "complete", parentId);
+    const assistant = draft("assistant", "", "streaming", user.id);
+    await run(
+      id,
+      `/conversations/${id}/messages`,
+      { content, model, use_kb: useKb, parent_id: parentId },
+      { user, assistant },
+    );
+  }
+
+  // A new reply to the question of `reply`: a sibling, shown in its place.
+  async function regenerate(reply: ChatMessage) {
+    if (!conversationId || !reply.parent_id) return;
+    setError(null);
+    const assistant = draft("assistant", "", "streaming", reply.parent_id);
+    await run(
+      conversationId,
+      `/conversations/${conversationId}/messages/${reply.id}/regenerate`,
+      { model, use_kb: useKb },
+      { user: null, assistant },
+    ).catch(() => undefined); // the error is shown already
+  }
+
+  async function rate(reply: ChatMessage, rating: 1 | -1) {
+    const url = `/messages/${reply.id}/feedback`;
+    try {
+      if (reply.feedback?.rating === rating) {
+        await api(url, { method: "DELETE" });
+        patchMessage(reply.id, () => ({ feedback: null }));
+        return;
+      }
+      const comment = rating === -1 ? window.prompt("What was wrong with this reply? (optional)") : "";
+      if (comment === null) return; // cancelled
+      const feedback = await api<Feedback>(url, { method: "POST", json: { rating, comment: comment || null } });
+      patchMessage(reply.id, () => ({ feedback }));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  // The branch on screen, as Markdown or JSON.
+  function exportAs(format: "md" | "json") {
+    if (!conversationId) return;
+    const leaf = path.at(-1);
+    const params = new URLSearchParams({ format });
+    if (leaf && !isDraft(leaf.id)) params.set("leaf_id", leaf.id);
+    download(`/conversations/${conversationId}/export?${params}`, `conversation.${format}`).catch(
+      (e: Error) => setError(e.message),
+    );
   }
 
   // A workspace's default model becomes the pick for a new chat in it.
@@ -183,7 +251,7 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
     setWorkspaceId(id);
     const chosen = workspaces.find((w) => w.id === id);
     if (chosen?.default_model) setModel(chosen.default_model);
-    else if (models) setModel(models.default);
+    else if (models.data) setModel(models.data.default);
   }
 
   async function stop() {
@@ -203,49 +271,53 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
   const cite = (citation: Citation) =>
     openDocument(citation.document_id, citation.page).catch((e: Error) => setError(e.message));
 
-  async function remove(conversation: Conversation) {
-    if (!window.confirm(`Delete "${conversation.title ?? "New conversation"}"?`)) return;
-    await api(`/conversations/${conversation.id}`, { method: "DELETE" }).catch((e: Error) =>
-      setError(e.message),
-    );
-    setConversations((list) => list.filter((c) => c.id !== conversation.id));
-    if (conversation.id === conversationId) navigate("/");
-  }
+  const switchBranch = (m: ChatMessage, step: number) => {
+    const siblings = tree.get(forkKey(m)) ?? [];
+    const next = siblings[siblings.findIndex((s) => s.id === m.id) + step];
+    if (next) setChoices((current) => ({ ...current, [forkKey(m)]: next.id }));
+  };
 
+  const busy = streaming !== null;
   return (
     <div className="chat">
-      <aside className="sidebar">
-        <button onClick={() => navigate("/")} disabled={streaming !== null}>
-          New chat
-        </button>
-        <nav>
-          {conversations.map((c) => (
-            <div
-              key={c.id}
-              className={c.id === conversationId ? "conversation active" : "conversation"}
-            >
-              <Link to={`/c/${c.id}`}>{c.title ?? "New conversation"}</Link>
-              <button className="link" title="Delete" onClick={() => remove(c)}>
-                ×
-              </button>
-            </div>
-          ))}
-        </nav>
-      </aside>
+      <Sidebar activeId={conversationId} busy={busy} onError={showError} />
       <section className="thread">
-        <Messages messages={messages} onCite={cite} />
+        {conversationId && (
+          <header className="thread-header">
+            <strong>{conversation ? conversationTitle(conversation) : ""}</strong>
+            <span className="actions">
+              Export:
+              <button className="link" onClick={() => exportAs("md")} disabled={busy}>
+                Markdown
+              </button>
+              <button className="link" onClick={() => exportAs("json")} disabled={busy}>
+                JSON
+              </button>
+            </span>
+          </header>
+        )}
+        <Messages
+          path={path}
+          tree={tree}
+          busy={busy}
+          onCite={cite}
+          onSwitch={switchBranch}
+          onEdit={(m, content) => send(content, m.parent_id).catch(() => undefined)}
+          onRegenerate={regenerate}
+          onRate={rate}
+        />
         {error && <p className="error">{error}</p>}
         <Composer
-          models={models?.models ?? []}
+          models={models.data?.models ?? []}
           model={model}
           onModel={setModel}
           workspaces={workspaces}
-          workspaceId={conversationId === null ? workspaceId : (conversationWorkspace ?? "")}
+          workspaceId={conversationId === null ? workspaceId : (conversation?.workspace_id ?? "")}
           onWorkspace={conversationId === null ? (id) => pickWorkspace(id) : null}
           useKb={useKb}
           onUseKb={setUseKb}
-          streaming={streaming !== null}
-          onSend={send}
+          streaming={busy}
+          onSend={(content) => send(content)}
           onStop={stop}
         />
       </section>
@@ -254,18 +326,18 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
 }
 
 function draft(
-  id: string,
   role: "user" | "assistant",
   content: string,
   status: ChatMessage["status"],
-  created_at: string,
+  parent_id: string | null,
 ): ChatMessage {
   return {
-    id,
+    id: `local-${role}-${Date.now()}-${draftCount++}`,
+    parent_id,
     role,
     content,
     status,
-    created_at,
+    created_at: new Date().toISOString(),
     model: null,
     prompt_tokens: null,
     completion_tokens: null,
@@ -273,41 +345,156 @@ function draft(
     latency_ms: null,
     error: null,
     citations: null,
+    retrieval_error: null,
+    feedback: null,
   };
 }
 
-function Messages(props: { messages: ChatMessage[]; onCite: (citation: Citation) => void }) {
-  const { messages, onCite } = props;
+type MessagesProps = {
+  path: ChatMessage[];
+  tree: Map<string, ChatMessage[]>; // children by parent id
+  busy: boolean;
+  onCite: (citation: Citation) => void;
+  onSwitch: (m: ChatMessage, step: number) => void;
+  onEdit: (m: ChatMessage, content: string) => void;
+  onRegenerate: (m: ChatMessage) => void;
+  onRate: (m: ChatMessage, rating: 1 | -1) => void;
+};
+
+function Messages(props: MessagesProps) {
+  const { path, busy } = props;
   const end = useRef<HTMLDivElement>(null);
-  const last = messages.at(-1);
+  const last = path.at(-1);
   // Braces matter: an effect may only return a cleanup function, and Chrome's scrollIntoView
   // returns a Promise, which React would later try to call (a blank page).
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, last?.content]);
+  }, [path.length, last?.content]);
 
-  if (messages.length === 0) {
+  if (path.length === 0) {
     return <div className="messages empty muted">Ask anything to start a conversation.</div>;
   }
   return (
     <div className="messages">
-      {messages.map((m) => (
-        <article key={m.id} className={`message ${m.role}`} title={usage(m)}>
-          {m.notice && <div className="note muted">{m.notice}. Answered without your documents.</div>}
-          <div className="content">
-            {m.role === "assistant" && m.content ? (
-              <Markdown text={m.content} citations={m.citations} onCite={onCite} />
-            ) : (
-              m.content || (m.status === "streaming" ? <span className="muted">…</span> : null)
-            )}
-          </div>
-          {m.role === "assistant" && <Sources citations={m.citations} onCite={onCite} />}
-          {m.status === "cancelled" && <div className="note muted">Stopped</div>}
-          {m.status === "error" && <div className="note error">{m.error ?? "The reply failed"}</div>}
-        </article>
+      {path.map((m) => (
+        <MessageView key={m.id} message={m} {...props} position={siblingPosition(props.tree, m)} busy={busy} />
       ))}
       <div ref={end} />
     </div>
+  );
+}
+
+function MessageView(props: MessagesProps & { message: ChatMessage; position: [number, number] }) {
+  const { message: m, position, busy, onCite, onSwitch, onEdit, onRegenerate, onRate } = props;
+  const [editing, setEditing] = useState(false);
+  const saved = !isDraft(m.id) && m.status !== "streaming";
+  return (
+    <article className={`message ${m.role}`}>
+      {m.retrieval_error && (
+        <div className="note muted">{m.retrieval_error}. Answered without your documents.</div>
+      )}
+      {editing ? (
+        <EditForm
+          initial={m.content}
+          onCancel={() => setEditing(false)}
+          onSave={(content) => {
+            setEditing(false);
+            onEdit(m, content);
+          }}
+        />
+      ) : (
+        <div className="content">
+          {m.role === "assistant" && m.content ? (
+            <Markdown text={m.content} citations={m.citations} onCite={onCite} />
+          ) : (
+            m.content || (m.status === "streaming" ? <span className="muted">…</span> : null)
+          )}
+        </div>
+      )}
+      {m.role === "assistant" && <Sources citations={m.citations} onCite={onCite} />}
+      {m.status === "cancelled" && <div className="note muted">Stopped</div>}
+      {m.status === "error" && <div className="note error">{m.error ?? "The reply failed"}</div>}
+      {!editing && (
+        <footer className="tools">
+          <Branches position={position} disabled={busy} onStep={(step) => onSwitch(m, step)} />
+          {saved && m.role === "user" && (
+            <button className="link" onClick={() => setEditing(true)} disabled={busy}>
+              Edit
+            </button>
+          )}
+          {saved && m.role === "assistant" && (
+            <>
+              <button className="link" onClick={() => onRegenerate(m)} disabled={busy}>
+                Regenerate
+              </button>
+              {m.status !== "error" && (
+                <>
+                  <RateButton rating={1} current={m.feedback} onRate={(r) => onRate(m, r)} />
+                  <RateButton rating={-1} current={m.feedback} onRate={(r) => onRate(m, r)} />
+                </>
+              )}
+              <span className="meta">{usage(m)}</span>
+            </>
+          )}
+        </footer>
+      )}
+    </article>
+  );
+}
+
+// `< 2/3 >` between the versions of a message (edits of a question, regenerated replies).
+function Branches(props: { position: [number, number]; disabled: boolean; onStep: (step: number) => void }) {
+  const [index, count] = props.position;
+  if (count < 2) return null;
+  return (
+    <span className="branches" aria-label="Versions">
+      <button className="link" onClick={() => props.onStep(-1)} disabled={props.disabled || index <= 0} aria-label="Previous version">
+        ‹
+      </button>
+      {index + 1}/{count}
+      <button className="link" onClick={() => props.onStep(1)} disabled={props.disabled || index >= count - 1} aria-label="Next version">
+        ›
+      </button>
+    </span>
+  );
+}
+
+function RateButton(props: { rating: 1 | -1; current: Feedback | null; onRate: (rating: 1 | -1) => void }) {
+  const { rating, current, onRate } = props;
+  const active = current?.rating === rating;
+  const label = rating === 1 ? "Good reply" : "Bad reply";
+  return (
+    <button
+      className={active ? "link rate active" : "link rate"}
+      onClick={() => onRate(rating)}
+      title={active && current?.comment ? `${label}: ${current.comment}` : label}
+      aria-pressed={active}
+    >
+      {rating === 1 ? "👍" : "👎"}
+    </button>
+  );
+}
+
+function EditForm(props: { initial: string; onSave: (content: string) => void; onCancel: () => void }) {
+  const [text, setText] = useState(props.initial);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const content = text.trim();
+    if (content && content !== props.initial) props.onSave(content);
+    else props.onCancel();
+  };
+  return (
+    <form className="edit" onSubmit={submit}>
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} autoFocus />
+      <div className="row">
+        <button type="button" className="link" onClick={props.onCancel}>
+          Cancel
+        </button>
+        <button type="submit" disabled={!text.trim()}>
+          Send
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -328,10 +515,16 @@ function Sources(props: { citations: Citation[] | null; onCite: (citation: Citat
   );
 }
 
+// "model · 1,204 in / 310 out · $0.0042 · 2.1 s", shown on hover.
 function usage(m: ChatMessage): string | undefined {
   if (m.role !== "assistant" || m.completion_tokens === null) return undefined;
-  const cost = m.cost_usd === null ? "" : ` · $${m.cost_usd.toFixed(4)}`;
-  return `${m.model ?? ""} · ${m.prompt_tokens} in / ${m.completion_tokens} out${cost}`;
+  const parts = [
+    m.model ?? "",
+    `${(m.prompt_tokens ?? 0).toLocaleString()} in / ${m.completion_tokens.toLocaleString()} out`,
+  ];
+  if (m.cost_usd !== null) parts.push(`$${m.cost_usd.toFixed(m.cost_usd < 0.01 ? 4 : 2)}`);
+  if (m.latency_ms !== null) parts.push(`${(m.latency_ms / 1000).toFixed(1)} s`);
+  return parts.filter(Boolean).join(" · ");
 }
 
 type ComposerProps = {

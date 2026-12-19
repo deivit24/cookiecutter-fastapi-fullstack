@@ -7,7 +7,19 @@ from enum import StrEnum
 from typing import Any
 
 from pgvector.sqlalchemy import HALFVEC, Vector
-from sqlalchemy import BigInteger, Column, Computed, DateTime, Index, Numeric, String, Text, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Column,
+    Computed,
+    DateTime,
+    Index,
+    Numeric,
+    SmallInteger,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlmodel import Field, SQLModel
 
@@ -261,10 +273,21 @@ class Conversation(UUIDPrimaryKey, Timestamps, table=True):
     last_message_at: datetime = Field(
         default_factory=utcnow, sa_type=DateTime(timezone=True), nullable=False
     )
+    # Rolling summary of the oldest messages of a branch, written by chat.summarize_conversation
+    # when the history stops fitting. It covers every message up to and including
+    # `summary_upto_message_id` (no foreign key: messages already reference conversations),
+    # and is only used while that message is on the branch being answered.
+    summary: str | None = Field(default=None, sa_type=Text)
+    summary_upto_message_id: uuid.UUID | None = None
 
 
 class Message(UUIDPrimaryKey, table=True):
-    """A user prompt or an assistant reply. Replies are inserted as `streaming`, then finished."""
+    """A user prompt or an assistant reply. Replies are inserted as `streaming`, then finished.
+
+    Messages form a tree through `parent_id`: a reply's parent is its question, a question's
+    parent is the reply it follows (None for the first one). Editing a question or
+    regenerating a reply adds a sibling, and a branch is read by walking up from its leaf.
+    """
 
     __tablename__ = "messages"
     __table_args__ = (
@@ -272,6 +295,9 @@ class Message(UUIDPrimaryKey, table=True):
     )
 
     conversation_id: uuid.UUID = Field(foreign_key="conversations.id", ondelete="CASCADE")
+    parent_id: uuid.UUID | None = Field(
+        default=None, foreign_key="messages.id", index=True, ondelete="CASCADE"
+    )
     # Plain strings (not database enums), so adding a value needs no migration.
     role: str = Field(sa_type=String(16))
     content: str = Field(default="", sa_type=Text)
@@ -287,6 +313,32 @@ class Message(UUIDPrimaryKey, table=True):
     citations: list[dict[str, Any]] | None = Field(
         default=None, sa_column=Column(JSONB, nullable=True)
     )
+    # Why the knowledge base couldn't be searched for this reply (it was answered without it).
+    retrieval_error: str | None = Field(default=None, sa_type=Text)
     created_at: datetime = Field(
         default_factory=utcnow, sa_type=DateTime(timezone=True), nullable=False
     )
+
+    @property
+    def in_history(self) -> bool:
+        """Whether the model sees this message again: failed and empty replies are left out,
+        a stopped reply keeps the text it got to."""
+        return (
+            self.role in (MessageRole.USER, MessageRole.ASSISTANT)
+            and self.status in (MessageStatus.COMPLETE, MessageStatus.CANCELLED)
+            and self.content != ""
+        )
+
+
+class MessageFeedback(Timestamps, table=True):
+    """A thumbs up (+1) or down (-1) on a reply, with an optional comment. One per user."""
+
+    __tablename__ = "message_feedback"
+    __table_args__ = (CheckConstraint("rating IN (-1, 1)", name="ck_message_feedback_rating"),)
+
+    message_id: uuid.UUID = Field(foreign_key="messages.id", primary_key=True, ondelete="CASCADE")
+    user_id: uuid.UUID = Field(
+        foreign_key="users.id", primary_key=True, index=True, ondelete="CASCADE"
+    )
+    rating: int = Field(sa_type=SmallInteger)
+    comment: str | None = Field(default=None, sa_type=Text)

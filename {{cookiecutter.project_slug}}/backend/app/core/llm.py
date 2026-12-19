@@ -1,6 +1,6 @@
 """The only module that talks to language models.
 
-Every chat, completion and embedding call goes through here, via the LiteLLM SDK, so any
+Every chat, completion, embedding and rerank call goes through here, via the LiteLLM SDK, so any
 provider works and tests have one place to mock. No other module may import `litellm`.
 
 Two modes, picked by `LLM_API_BASE`:
@@ -221,6 +221,43 @@ async def embed(texts: list[str], *, user_id: str | None = None) -> list[list[fl
             model=_model(settings.LLM_EMBEDDING_MODEL), input=texts, **_common(user_id)
         )
     return [item["embedding"] for item in response.data]
+
+
+@dataclass(frozen=True)
+class Ranked:
+    """One document of a `rerank` call: its position in the input and its relevance."""
+
+    index: int
+    score: float
+
+
+async def rerank(
+    query: str, documents: list[str], *, top_n: int, user_id: str | None = None
+) -> list[Ranked]:
+    """Order `documents` by relevance to `query` with RERANK_MODEL, best first, at most `top_n`.
+
+    Raises BadRequest when RERANK_MODEL is not set, and the usual AppErrors when the call
+    fails. Indexes the model returns twice, or outside `documents`, are skipped.
+    """
+    if not settings.RERANK_MODEL:
+        raise BadRequest("No rerank model is configured")
+    with _translate_errors():
+        response = await litellm.arerank(
+            model=_model(settings.RERANK_MODEL),
+            query=query,
+            documents=documents,
+            top_n=top_n,
+            **_common(user_id),
+        )
+    ranked: list[Ranked] = []
+    seen: set[int] = set()
+    for result in response.results or []:
+        index, score = result.get("index"), _finite(result.get("relevance_score"))
+        if not isinstance(index, int) or not 0 <= index < len(documents) or index in seen:
+            continue
+        seen.add(index)
+        ranked.append(Ranked(index, score if score is not None else 0.0))
+    return ranked[:top_n]
 
 
 async def list_models() -> list[str]:

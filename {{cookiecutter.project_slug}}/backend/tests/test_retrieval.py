@@ -7,19 +7,29 @@ similarity of 1, and the expected order of the rest is computed here with the sa
 """
 
 import math
+from collections.abc import AsyncIterator
 from typing import Any
 
 import litellm
 import pytest
 from httpx import AsyncClient
+from litellm.types.rerank import RerankResponse
 from sqlalchemy import event
 
 from app.core import llm
 from app.core.celery_app import celery_app
 from app.core.config import settings
 from app.core.db import engine
-from tests.conftest import API, bearer, fake_vector, login, register
-from tests.test_chat import messages_of, names, new_conversation, parse_sse, stream_reply
+from tests.conftest import API, fake_vector
+from tests.test_chat import (
+    messages_of,
+    names,
+    new_conversation,
+    parse_sse,
+    stream_reply,
+    text_chunk,
+    usage_chunk,
+)
 from tests.test_chunking import minimal_pdf
 from tests.test_documents import ingest, personal_workspace, upload
 from tests.test_workspaces import add_member
@@ -37,7 +47,12 @@ DOCUMENTS = {
 @pytest.fixture(autouse=True)
 def no_background_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
     """.delay() records nothing and runs nothing: these tests run the ingest themselves."""
-    for name in ("documents.ingest_document", "documents.delete_document", "chat.generate_title"):
+    for name in (
+        "documents.ingest_document",
+        "documents.delete_document",
+        "chat.generate_title",
+        "chat.summarize_conversation",
+    ):
         monkeypatch.setattr(celery_app.tasks[name], "delay", lambda *args: None)
 
 
@@ -100,12 +115,6 @@ async def search(
     )
     assert response.status_code == 200, response.text
     return response.json()
-
-
-@pytest.fixture
-async def bob_headers(client: AsyncClient) -> dict[str, str]:
-    await register(client, "bob")
-    return bearer(await login(client, "bob"))
 
 
 # Vector search -------------------------------------------------------------------------
@@ -556,6 +565,8 @@ async def test_an_unreachable_embedding_model_still_gets_an_answer(
     assert "<context>" not in call["messages"][-1]["content"]
     [_, answer] = await messages_of(client, user_headers, conversation["id"])
     assert (answer["status"], answer["citations"]) == ("complete", None)
+    # Saved, so a reloaded reply still says it was written without the documents.
+    assert answer["retrieval_error"] == retrieval["message"]
 
 
 async def test_a_removed_member_loses_retrieval_at_once(
@@ -579,3 +590,186 @@ async def test_a_removed_member_loses_retrieval_at_once(
         headers=viewer,
     )
     assert response.status_code == 404
+
+
+# Reranker -------------------------------------------------------------------------------
+
+
+def reverse_reranker(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Turn RERANK_MODEL on with a reranker that reverses the search order; its calls."""
+    calls: list[dict[str, Any]] = []
+
+    async def arerank(**kwargs: Any) -> RerankResponse:
+        calls.append(kwargs)
+        count = len(kwargs["documents"])
+        results = [
+            {"index": count - 1 - i, "relevance_score": round(0.9 - i / 10, 2)}
+            for i in range(min(count, kwargs["top_n"]))
+        ]
+        return RerankResponse(id="rerank", results=results)
+
+    monkeypatch.setattr(settings, "RERANK_MODEL", "test-rerank")
+    monkeypatch.setattr(llm.litellm, "arerank", arerank)
+    return calls
+
+
+async def test_without_a_rerank_model_the_search_order_stands(
+    client: AsyncClient, user_headers: dict, embeddings: list
+) -> None:
+    workspace_id, texts = await knowledge_base(client, user_headers, embeddings)
+    query = texts[next(iter(texts))]
+    # The autouse unmocked_llm fixture fails the test if litellm.arerank is reached.
+    hits = await search(client, user_headers, workspace_id, query, k=2)
+    assert [h["document_id"] for h in hits] == expected_order(query, texts)[:2]
+
+
+async def test_the_reranker_picks_k_of_the_candidates(
+    client: AsyncClient, user_headers: dict, embeddings: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, texts = await knowledge_base(client, user_headers, embeddings)
+    calls = reverse_reranker(monkeypatch)
+    query = texts[next(iter(texts))]
+    order = expected_order(query, texts)
+
+    hits = await search(client, user_headers, workspace_id, query, k=2)
+
+    # It got every candidate (up to HYBRID_CANDIDATES, not just k) in search order.
+    [call] = calls
+    assert call["model"] == "litellm_proxy/test-rerank"
+    assert call["query"] == query
+    assert call["top_n"] == 2
+    by_id = {h: DOCUMENTS[f].decode() for f, h in zip(DOCUMENTS, texts, strict=True)}
+    assert call["documents"] == [by_id[d] for d in order]
+    assert call["api_base"] == settings.LLM_API_BASE
+    assert [h["document_id"] for h in hits] == order[::-1][:2]
+    assert [h["score"] for h in hits] == [0.9, 0.8]  # the reranker's relevance
+
+
+async def test_reranked_passages_are_cited_in_the_rerankers_order(
+    client: AsyncClient, user_headers: dict, embeddings: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, texts = await knowledge_base(client, user_headers, embeddings)
+    reverse_reranker(monkeypatch)
+    monkeypatch.setattr(settings, "RAG_TOP_K", 3)
+    calls = stream_reply(monkeypatch, ["ok"])
+    conversation = await new_conversation(client, user_headers, workspace_id=workspace_id)
+    question = texts[next(iter(texts))]
+
+    events = await send(client, user_headers, conversation["id"], question)
+
+    citations = events[1][1]["citations"]
+    assert [c["document_id"] for c in citations] == expected_order(question, texts)[::-1][:3]
+    assert calls[0]["messages"][-1]["content"].startswith(
+        f"<context>\n[1] {citations[0]['filename']}"
+    )
+
+
+async def test_a_failing_reranker_keeps_the_search_order(
+    client: AsyncClient, user_headers: dict, embeddings: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, texts = await knowledge_base(client, user_headers, embeddings)
+
+    async def down(**kwargs: Any) -> Any:
+        raise litellm.APIConnectionError("refused", "cohere", "test-rerank")
+
+    monkeypatch.setattr(settings, "RERANK_MODEL", "test-rerank")
+    monkeypatch.setattr(llm.litellm, "arerank", down)
+    query = texts[next(iter(texts))]
+    order = expected_order(query, texts)
+
+    hits = await search(client, user_headers, workspace_id, query, k=2)
+    assert [h["document_id"] for h in hits] == order[:2]
+
+    stream_reply(monkeypatch, ["ok"])
+    conversation = await new_conversation(client, user_headers, workspace_id=workspace_id)
+    events = await send(client, user_headers, conversation["id"], query)
+    assert events[1][1]["status"] == "ok"
+    assert [c["document_id"] for c in events[1][1]["citations"]][:2] == order[:2]
+    assert events[-1] == ("done", {"status": "complete"})
+
+
+# Question rewriting ---------------------------------------------------------------------
+
+
+def chat_and_rewrites(
+    monkeypatch: pytest.MonkeyPatch, rewritten: str | Exception
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Streamed calls answer "ok"; the other completions (rewrites) answer `rewritten`."""
+    streams: list[dict[str, Any]] = []
+    rewrites: list[dict[str, Any]] = []
+
+    async def reply() -> AsyncIterator[Any]:
+        yield text_chunk("ok")
+        yield usage_chunk(5, 1)
+
+    async def acompletion(**kwargs: Any) -> Any:
+        if kwargs.get("stream"):
+            streams.append(kwargs)
+            return reply()
+        rewrites.append(kwargs)
+        if isinstance(rewritten, Exception):
+            raise rewritten
+        message = {"role": "assistant", "content": f' "{rewritten}" '}
+        return litellm.ModelResponse(choices=[{"message": message}])
+
+    monkeypatch.setattr(llm.litellm, "acompletion", acompletion)
+    return streams, rewrites
+
+
+async def test_follow_ups_are_rewritten_into_a_standalone_query(
+    client: AsyncClient, user_headers: dict, embeddings: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, _ = await knowledge_base(client, user_headers, embeddings)
+    monkeypatch.setattr(settings, "RAG_REWRITE_QUESTIONS", True)
+    streams, rewrites = chat_and_rewrites(monkeypatch, "office opening hours on Fridays")
+    conversation = await new_conversation(client, user_headers, workspace_id=workspace_id)
+
+    await send(client, user_headers, conversation["id"], "When does the office open?")
+    assert rewrites == []  # nothing to resolve without history
+    assert embeddings[-1] == ["When does the office open?"]
+
+    events = await send(client, user_headers, conversation["id"], "and on fridays?")
+
+    [rewrite] = rewrites
+    assert rewrite["model"] == f"litellm_proxy/{settings.LLM_TITLE_MODEL}"
+    assert rewrite["temperature"] == 0
+    asked = rewrite["messages"][-1]["content"]
+    assert "user: When does the office open?" in asked and "assistant: ok" in asked
+    assert asked.endswith("Last question: and on fridays?")
+    assert embeddings[-1] == ["office opening hours on Fridays"]
+    assert events[1][1]["query"] == "office opening hours on Fridays"
+    # The model still answers the user's own words.
+    assert streams[-1]["messages"][-1]["content"].endswith("\n\nand on fridays?")
+
+
+async def test_a_failed_rewrite_searches_the_question_as_asked(
+    client: AsyncClient, user_headers: dict, embeddings: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, _ = await knowledge_base(client, user_headers, embeddings)
+    monkeypatch.setattr(settings, "RAG_REWRITE_QUESTIONS", True)
+    conversation = await new_conversation(client, user_headers, workspace_id=workspace_id)
+    chat_and_rewrites(monkeypatch, "unused")
+    await send(client, user_headers, conversation["id"], "When does the office open?")
+
+    _, rewrites = chat_and_rewrites(
+        monkeypatch, litellm.RateLimitError("slow", "openai", settings.LLM_TITLE_MODEL)
+    )
+    events = await send(client, user_headers, conversation["id"], "and on fridays?")
+
+    assert len(rewrites) == 1
+    assert embeddings[-1] == ["and on fridays?"]
+    assert events[1][1]["query"] == "and on fridays?"
+    assert events[-1] == ("done", {"status": "complete"})
+
+
+async def test_questions_are_not_rewritten_by_default(
+    client: AsyncClient, user_headers: dict, embeddings: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, _ = await knowledge_base(client, user_headers, embeddings)
+    _, rewrites = chat_and_rewrites(monkeypatch, "unused")
+    conversation = await new_conversation(client, user_headers, workspace_id=workspace_id)
+    await send(client, user_headers, conversation["id"], "When does the office open?")
+    await send(client, user_headers, conversation["id"], "and on fridays?")
+
+    assert rewrites == []
+    assert embeddings[-1] == ["and on fridays?"]
