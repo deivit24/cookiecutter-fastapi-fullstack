@@ -9,6 +9,7 @@ from app.domains.auth.repository import RefreshTokenRepository
 from app.domains.users.models import User
 from app.domains.users.repository import UserRepository
 from app.domains.users.schemas import PasswordChange, UserAdminUpdate, UserRead, UserUpdateMe
+from app.domains.workspaces.service import WorkspaceService
 
 
 class UserService:
@@ -60,4 +61,5 @@ class UserService:
         user.is_verified = True
         user.is_active = True
         await self.session.commit()
+        await WorkspaceService(self.session).ensure_personal(user)
         return user, created

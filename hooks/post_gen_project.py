@@ -41,6 +41,8 @@ DIMENSION_FILES = (
     ROOT / ".envs" / ".local" / ".backend",
     ROOT / ".envs" / ".production" / ".backend",
     BACKEND / "app" / "core" / "config.py",
+    # The migration that creates the `vector(N)` column. It picks `halfvec` from N by itself.
+    BACKEND / "alembic" / "versions" / "0003_workspaces_documents.py",
 )
 VECTOR_INDEX_LIMIT = 2000  # pgvector's index limit for `vector` columns
 CHECK_TIMEOUT = 5  # seconds per request; the check is never fatal
@@ -171,7 +173,8 @@ def check_endpoint(key: str) -> None:
     rewrite_dimensions(EMBEDDING_DIMENSIONS, size)
     print(
         f"  NOTICE: '{EMBEDDING_MODEL}' returns {size} dimensions, not {EMBEDDING_DIMENSIONS}. "
-        f"EMBEDDING_DIMENSIONS is now {size} in the env files and app/core/config.py."
+        f"EMBEDDING_DIMENSIONS is now {size} in the env files, app/core/config.py and the "
+        "documents migration."
     )
     if size > VECTOR_INDEX_LIMIT:
         print(

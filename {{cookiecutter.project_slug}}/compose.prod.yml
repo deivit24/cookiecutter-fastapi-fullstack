@@ -86,6 +86,12 @@ services:
     command: ["celery", "-A", "app.worker", "worker", "-Q", "default,llm", "--loglevel=INFO"]
     depends_on: *backend-deps
 
+  # Document parsing and embedding (see compose.yml). Time limits: 14 min soft, 15 hard.
+  worker-ingest:
+    <<: *backend
+    command: ["celery", "-A", "app.worker", "worker", "-Q", "ingest", "--concurrency=2", "--max-tasks-per-child=50", "--time-limit=900", "--soft-time-limit=840", "--loglevel=INFO"]
+    depends_on: *backend-deps
+
   beat:
     <<: *backend
     command: ["celery", "-A", "app.worker", "beat", "--loglevel=INFO", "--schedule", "/tmp/celerybeat-schedule"]

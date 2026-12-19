@@ -28,10 +28,13 @@ from app.core.redis import redis_client
 from app.core.sse import sse_event
 from app.models.conversation import Message, MessageRole, MessageStatus
 from app.models.user import User
+from app.models.workspace import WorkspaceRole
 from app.repositories.message import MessageRepository
 from app.schemas.chat import MessageCreate
-from app.services.conversation import ConversationService, check_model
-from app.services.prompt import Prompt, build_prompt
+from app.services.conversation import ConversationService
+from app.services.llm import check_model
+from app.services.prompt import Prompt, build_prompt, join_prompts
+from app.services.workspace import WorkspaceService
 from app.tasks.chat import generate_title
 
 logger = logging.getLogger(__name__)
@@ -76,13 +79,20 @@ class ChatService:
         HTTP error, before any event is sent. The stream itself never uses this session.
         """
         conversation = await self.conversations.get(user, conversation_id)
+        workspace_prompt = None
+        if conversation.workspace_id:
+            # Checked on every message: someone removed from the workspace loses access now.
+            access = await WorkspaceService(self.session).require_role(
+                user, conversation.workspace_id, WorkspaceRole.VIEWER
+            )
+            workspace_prompt = access.workspace.system_prompt
         model = check_model(data.model) if data.model else conversation.model
         recent = await self.messages.recent_history(conversation.id, HISTORY_LIMIT)
         prompt = build_prompt(
             question=data.content,
             history=[{"role": m.role, "content": m.content} for m in reversed(recent)],
             model=model,
-            system_prompt=conversation.system_prompt,
+            system_prompt=join_prompts(workspace_prompt, conversation.system_prompt),
         )
         if prompt.dropped:
             logger.info(

@@ -44,8 +44,8 @@ up: ## Start everything without rebuilding
 down: ## Stop everything (data is kept)
 	$(COMPOSE) down
 
-restart: ## Restart the app containers (API, worker, beat)
-	$(COMPOSE) restart api worker beat
+restart: ## Restart the app containers (API, workers, beat)
+	$(COMPOSE) restart api worker worker-ingest beat
 
 logs: ## Follow logs: make logs [s=api]
 	$(COMPOSE) logs -f --tail=100 $(s)

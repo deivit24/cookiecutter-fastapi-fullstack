@@ -2,7 +2,11 @@
 
 import asyncio
 import dataclasses
+import hashlib
+import json
 import logging
+import re
+import secrets
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -10,13 +14,15 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from pathlib import PurePosixPath
+from typing import Any, BinaryIO
 
 import anyio
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
-from app.core import llm
+from app.core import llm, storage
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.exceptions import (
@@ -30,7 +36,9 @@ from app.core.exceptions import (
     ServiceUnavailable,
     TooManyRequests,
     Unauthorized,
+    UnsupportedMediaType,
 )
+from app.core.extraction import FILE_TYPES, normalize_content_type
 from app.core.llm import ChatMessage
 from app.core.models import utcnow
 from app.core.redis import redis_client
@@ -46,31 +54,389 @@ from app.core.security import (
     verify_password,
 )
 from app.core.sse import sse_event
-from app.models import Conversation, Message, MessageRole, MessageStatus, RefreshToken, User
+from app.models import (
+    Conversation,
+    Document,
+    DocumentStatus,
+    Message,
+    MessageRole,
+    MessageStatus,
+    RefreshToken,
+    User,
+    Workspace,
+    WorkspaceInvite,
+    WorkspaceMember,
+    WorkspaceRole,
+    original_key,
+)
 from app.repositories import (
+    ChunkRepository,
     ConversationRepository,
+    DocumentRepository,
     MessageRepository,
     RefreshTokenRepository,
     UserRepository,
+    WorkspaceInviteRepository,
+    WorkspaceMemberRepository,
+    WorkspaceRepository,
 )
 from app.schemas import (
+    ChunkRead,
     ConversationCreate,
     ConversationDetail,
     ConversationRead,
     ConversationUpdate,
+    DocumentDetail,
+    DocumentRead,
+    DocumentUpload,
+    DocumentUploadInit,
+    InviteCreate,
+    InviteRead,
     LLMCheck,
     LLMHealth,
+    MemberRead,
+    MemberUpdate,
     MessageCreate,
     MessageRead,
     ModelList,
     PasswordChange,
+    Progress,
     TokenPair,
+    UploadTarget,
     UserAdminUpdate,
     UserCreate,
     UserRead,
     UserUpdateMe,
+    WorkspaceCreate,
+    WorkspaceRead,
+    WorkspaceUpdate,
 )
-from app.tasks import generate_title, send_password_reset_email, send_verification_email
+from app.tasks import (
+    delete_document,
+    generate_title,
+    ingest_document,
+    progress_key,
+    send_invite_email,
+    send_password_reset_email,
+    send_verification_email,
+)
+
+
+def check_model(model: str) -> str:
+    """Refuse models outside LLM_ALLOWED_MODELS (when set). The proxy validates the rest."""
+    allowed = settings.LLM_ALLOWED_MODELS
+    if allowed and model not in allowed:
+        raise BadRequest(f"Model '{model}' is not available")
+    return model
+
+
+class LLMService:
+    """The model catalogue and a live health check of the configured LLM endpoint."""
+
+    async def list_models(self) -> ModelList:
+        return ModelList(default=settings.LLM_CHAT_MODEL, models=await llm.list_models())
+
+    async def health(self) -> LLMHealth:
+        chat, embedding = await asyncio.gather(
+            _timed(settings.LLM_CHAT_MODEL, _check_chat),
+            _timed(settings.LLM_EMBEDDING_MODEL, _check_embedding),
+        )
+        return LLMHealth(
+            status="ok" if chat.ok and embedding.ok else "error",
+            mode="proxy" if settings.LLM_API_BASE else "direct",
+            chat=chat,
+            embedding=embedding,
+        )
+
+
+async def _check_chat() -> str | None:
+    await llm.complete([{"role": "user", "content": "Reply with: ok"}], max_tokens=1)
+    return None
+
+
+async def _check_embedding() -> str | None:
+    [vector] = await llm.embed(["ping"])
+    if len(vector) != settings.EMBEDDING_DIMENSIONS:
+        return (
+            f"The model returns {len(vector)} dimensions but EMBEDDING_DIMENSIONS is "
+            f"{settings.EMBEDDING_DIMENSIONS}"
+        )
+    return None
+
+
+async def _timed(model: str, check: Callable[[], Awaitable[str | None]]) -> LLMCheck:
+    """Run one check; an AppError or a returned message marks it failed."""
+    started = time.perf_counter()
+    try:
+        error = await check()
+    except AppError as exc:
+        error = exc.detail
+    latency_ms = round((time.perf_counter() - started) * 1000)
+    return LLMCheck(ok=error is None, model=model, latency_ms=latency_ms, error=error)
+
+
+PERSONAL_WORKSPACE_NAME = "Personal"
+
+
+@dataclass(frozen=True)
+class Access:
+    """A member's view of a workspace: what `require_role` hands back."""
+
+    workspace: Workspace
+    role: WorkspaceRole
+
+
+def personal_slug(user_id: uuid.UUID) -> str:
+    return f"personal-{user_id.hex}"
+
+
+def new_slug(name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:100] or "workspace"
+    return f"{base}-{secrets.token_hex(3)}"
+
+
+def hash_invite_token(token: str) -> str:
+    """Invites store only this, so a leaked database holds no working links."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def workspace_read(workspace: Workspace, role: str) -> WorkspaceRead:
+    return WorkspaceRead.model_validate({**workspace.model_dump(), "role": role})
+
+
+class WorkspaceService:
+    """Workspaces, their members and invites. `require_role` is the one authorization check."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.workspaces = WorkspaceRepository(session)
+        self.members = WorkspaceMemberRepository(session)
+        self.invites = WorkspaceInviteRepository(session)
+
+    # Authorization ---------------------------------------------------------------------
+
+    async def require_role(
+        self, user: User, workspace_id: uuid.UUID, min_role: WorkspaceRole
+    ) -> Access:
+        """The caller's access to a workspace, if their role is at least `min_role`.
+
+        Non-members get a 404, as if the workspace didn't exist; members whose role is too
+        low get a 403. Membership is read fresh on every call, so removal takes effect at once.
+        """
+        workspace = await self.workspaces.get(workspace_id)
+        member = await self.members.get(workspace_id, user.id) if workspace else None
+        if workspace is None or member is None:
+            raise NotFound("Workspace not found")
+        role = WorkspaceRole(member.role)
+        if role.rank < min_role.rank:
+            raise PermissionDenied(f"This needs the {min_role} role in this workspace")
+        return Access(workspace, role)
+
+    # Personal workspaces -----------------------------------------------------------------
+
+    async def add_personal(self, user: User) -> Workspace:
+        """Add (not commit) a new user's personal workspace, in the caller's transaction."""
+        await self.session.flush()  # the user row first: the workspace points at it
+        workspace = self.workspaces.add(
+            Workspace(
+                name=PERSONAL_WORKSPACE_NAME,
+                slug=personal_slug(user.id),
+                owner_id=user.id,
+                is_personal=True,
+            )
+        )
+        await self.session.flush()
+        self.members.add(
+            WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.OWNER)
+        )
+        return workspace
+
+    async def ensure_personal(self, user: User) -> Workspace:
+        """The user's personal workspace, created if missing (CLI users, seed data)."""
+        workspace = await self.workspaces.get_personal(user.id)
+        if workspace is None:
+            workspace = await self.add_personal(user)
+            await self.session.commit()
+        return workspace
+
+    # Workspaces --------------------------------------------------------------------------
+
+    async def list_for_user(self, user: User) -> list[WorkspaceRead]:
+        rows = await self.workspaces.list_for_user(user.id)
+        return [workspace_read(workspace, role) for workspace, role in rows]
+
+    async def create(self, user: User, data: WorkspaceCreate) -> WorkspaceRead:
+        workspace = self.workspaces.add(
+            Workspace(
+                name=data.name.strip(),
+                slug=new_slug(data.name),
+                description=data.description,
+                owner_id=user.id,
+            )
+        )
+        await self.session.flush()
+        self.members.add(
+            WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.OWNER)
+        )
+        await self.session.commit()
+        return workspace_read(workspace, WorkspaceRole.OWNER)
+
+    async def read(self, user: User, workspace_id: uuid.UUID) -> WorkspaceRead:
+        access = await self.require_role(user, workspace_id, WorkspaceRole.VIEWER)
+        return workspace_read(access.workspace, access.role)
+
+    async def update(
+        self, user: User, workspace_id: uuid.UUID, data: WorkspaceUpdate
+    ) -> WorkspaceRead:
+        access = await self.require_role(user, workspace_id, WorkspaceRole.ADMIN)
+        changes = data.model_dump(exclude_unset=True)
+        if changes.get("name") is None:
+            changes.pop("name", None)  # required: null means "leave as is"
+        else:
+            changes["name"] = changes["name"].strip()
+        if changes.get("default_model"):
+            check_model(changes["default_model"])
+        for name, value in changes.items():
+            setattr(access.workspace, name, value)
+        await self.session.commit()
+        return workspace_read(access.workspace, access.role)
+
+    async def delete(self, user: User, workspace_id: uuid.UUID) -> None:
+        """Soft delete. Conversations become plain chats; files go in the nightly purge."""
+        access = await self.require_role(user, workspace_id, WorkspaceRole.OWNER)
+        if access.workspace.is_personal:
+            raise BadRequest("Your personal workspace can't be deleted")
+        now = utcnow()
+        access.workspace.deleted_at = now
+        await DocumentRepository(self.session).soft_delete_in_workspace(workspace_id, now)
+        await ConversationRepository(self.session).detach_workspace(workspace_id)
+        await self.session.commit()
+
+    # Members -----------------------------------------------------------------------------
+
+    async def list_members(self, user: User, workspace_id: uuid.UUID) -> list[MemberRead]:
+        await self.require_role(user, workspace_id, WorkspaceRole.VIEWER)
+        return [
+            MemberRead(
+                user_id=member.user_id,
+                username=account.username,
+                email=account.email,
+                full_name=account.full_name,
+                role=member.role,
+                created_at=member.created_at,
+            )
+            for member, account in await self.members.list_with_users(workspace_id)
+        ]
+
+    async def update_member(
+        self, user: User, workspace_id: uuid.UUID, member_id: uuid.UUID, data: MemberUpdate
+    ) -> MemberRead:
+        access = await self.require_role(user, workspace_id, WorkspaceRole.ADMIN)
+        member = await self._member(workspace_id, member_id)
+        _check_can_manage(access, WorkspaceRole(member.role), WorkspaceRole(data.role))
+        member.role = data.role
+        await self.session.commit()
+        return next(
+            m for m in await self.list_members(user, workspace_id) if m.user_id == member_id
+        )
+
+    async def remove_member(
+        self, user: User, workspace_id: uuid.UUID, member_id: uuid.UUID
+    ) -> None:
+        """Admins remove others; anyone but the owner may leave."""
+        leaving = member_id == user.id
+        access = await self.require_role(
+            user, workspace_id, WorkspaceRole.VIEWER if leaving else WorkspaceRole.ADMIN
+        )
+        member = await self._member(workspace_id, member_id)
+        if leaving and member.role == WorkspaceRole.OWNER:
+            raise BadRequest("The owner can't leave their workspace")
+        if not leaving:
+            _check_can_manage(access, WorkspaceRole(member.role))
+        await self.members.delete(member)
+        await self.session.commit()
+
+    async def _member(self, workspace_id: uuid.UUID, user_id: uuid.UUID) -> WorkspaceMember:
+        member = await self.members.get(workspace_id, user_id)
+        if member is None:
+            raise NotFound("Member not found")
+        return member
+
+    # Invites -----------------------------------------------------------------------------
+
+    async def list_invites(self, user: User, workspace_id: uuid.UUID) -> list[InviteRead]:
+        await self.require_role(user, workspace_id, WorkspaceRole.ADMIN)
+        pending = await self.invites.list_pending(workspace_id, utcnow())
+        return [InviteRead.model_validate(invite) for invite in pending]
+
+    async def invite(self, user: User, workspace_id: uuid.UUID, data: InviteCreate) -> InviteRead:
+        """Email a single-use link. Only its hash is stored; a new invite replaces older ones."""
+        access = await self.require_role(user, workspace_id, WorkspaceRole.ADMIN)
+        _check_can_manage(access, WorkspaceRole(data.role))
+        invitee = await UserRepository(self.session).get_by_email(data.email)
+        if invitee and await self.members.get(workspace_id, invitee.id):
+            raise Conflict(f"{data.email} is already a member")
+        token = secrets.token_urlsafe(32)
+        await self.invites.delete_pending_for_email(workspace_id, data.email)
+        invite = self.invites.add(
+            WorkspaceInvite(
+                workspace_id=workspace_id,
+                email=data.email,
+                role=data.role,
+                token_hash=hash_invite_token(token),
+                invited_by=user.id,
+                expires_at=utcnow() + timedelta(days=settings.WORKSPACE_INVITE_EXPIRE_DAYS),
+            )
+        )
+        await self.session.commit()
+        send_invite_email.delay(
+            data.email, access.workspace.name, user.full_name or user.username, data.role, token
+        )
+        return InviteRead.model_validate(invite)
+
+    async def revoke_invite(
+        self, user: User, workspace_id: uuid.UUID, invite_id: uuid.UUID
+    ) -> None:
+        await self.require_role(user, workspace_id, WorkspaceRole.ADMIN)
+        invite = await self.invites.get_in_workspace(workspace_id, invite_id)
+        if invite is None or invite.accepted_at is not None:
+            raise NotFound("Invite not found")
+        await self.invites.delete(invite)
+        await self.session.commit()
+
+    async def accept_invite(self, user: User, token: str) -> WorkspaceRead:
+        """Join with the invite's role. The link only works for the address it was sent to."""
+        invite = await self.invites.get_by_token_hash(hash_invite_token(token))
+        workspace = await self.workspaces.get(invite.workspace_id) if invite else None
+        if (
+            invite is None
+            or workspace is None
+            or invite.accepted_at is not None
+            or invite.expires_at < utcnow()
+        ):
+            raise BadRequest("This invitation is invalid or has expired")
+        if invite.email != user.email.lower():
+            raise PermissionDenied(
+                f"This invitation was sent to {invite.email}. Log in with that address to accept"
+            )
+        member = await self.members.get(workspace.id, user.id)
+        if member is None:  # already a member: keep the role they have
+            member = self.members.add(
+                WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=invite.role)
+            )
+        invite.accepted_at = utcnow()
+        await self.session.commit()
+        return workspace_read(workspace, member.role)
+
+
+def _check_can_manage(
+    access: Access, target: WorkspaceRole, new_role: WorkspaceRole | None = None
+) -> None:
+    """The owner can't be changed, and only the owner manages admins."""
+    if target == WorkspaceRole.OWNER:
+        raise PermissionDenied("The owner's membership can't be changed")
+    if access.role != WorkspaceRole.OWNER and WorkspaceRole.ADMIN in (target, new_role):
+        raise PermissionDenied("Only the owner can manage admins")
 
 
 class AuthService:
@@ -96,6 +462,8 @@ class AuthService:
             )
         )
         try:
+            # Every account starts with a workspace to upload to.
+            await WorkspaceService(self.session).add_personal(user)
             await self.session.commit()
         except IntegrityError as exc:  # lost a race with a concurrent signup
             await self.session.rollback()
@@ -238,52 +606,256 @@ class UserService:
         user.is_verified = True
         user.is_active = True
         await self.session.commit()
+        await WorkspaceService(self.session).ensure_personal(user)
         return user, created
 
 
-class LLMService:
-    """The model catalogue and a live health check of the configured LLM endpoint."""
+logger = logging.getLogger(__name__)
 
-    async def list_models(self) -> ModelList:
-        return ModelList(default=settings.LLM_CHAT_MODEL, models=await llm.list_models())
+UPLOAD_URL_SECONDS = 3600
+DOWNLOAD_URL_SECONDS = 3600
+_HASH_BLOCK = 1024 * 1024
+ALLOWED_TYPES_TEXT = ", ".join(sorted({t.label for t in FILE_TYPES.values()}))
 
-    async def health(self) -> LLMHealth:
-        chat, embedding = await asyncio.gather(
-            _timed(settings.LLM_CHAT_MODEL, _check_chat),
-            _timed(settings.LLM_EMBEDDING_MODEL, _check_embedding),
+
+def max_upload_bytes() -> int:
+    return settings.MAX_UPLOAD_MB * 1024 * 1024
+
+
+def clean_filename(filename: str) -> str:
+    """The name without any path a client sent along (C:\\Users\\..., ../../)."""
+    name = PurePosixPath(filename.replace("\\", "/")).name.strip()
+    return name[:255] or "document"
+
+
+def check_upload(filename: str, size_bytes: int, content_type: str | None) -> str:
+    """Enforce MAX_UPLOAD_MB and the allow-list. Returns the content type to store."""
+    if size_bytes > max_upload_bytes():
+        raise PayloadTooLarge(f"Files can be at most {settings.MAX_UPLOAD_MB} MB")
+    if size_bytes == 0:
+        raise BadRequest("The file is empty")
+    allowed = normalize_content_type(content_type, filename)
+    if allowed is None:
+        raise UnsupportedMediaType(f"Unsupported file type. Upload one of: {ALLOWED_TYPES_TEXT}")
+    return allowed
+
+
+def _digest(file: BinaryIO) -> tuple[str, int]:
+    """SHA-256 and size of a file object, read in blocks, then rewound."""
+    file.seek(0)
+    sha, size = hashlib.sha256(), 0
+    while block := file.read(_HASH_BLOCK):
+        sha.update(block)
+        size += len(block)
+    file.seek(0)
+    return sha.hexdigest(), size
+
+
+class DocumentService:
+    """A workspace's documents. Viewers read, editors upload, reindex and delete."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.documents = DocumentRepository(session)
+        self.workspaces = WorkspaceService(session)
+
+    async def list_documents(
+        self, user: User, workspace_id: uuid.UUID, status: DocumentStatus | None = None
+    ) -> list[DocumentRead]:
+        await self.workspaces.require_role(user, workspace_id, WorkspaceRole.VIEWER)
+        documents = await self.documents.list_for_workspace(workspace_id, status)
+        return await _with_progress([DocumentRead.model_validate(d) for d in documents])
+
+    async def detail(self, user: User, document_id: uuid.UUID) -> DocumentDetail:
+        document = await self._get(user, document_id, WorkspaceRole.VIEWER)
+        uploaded = document.status != DocumentStatus.PENDING_UPLOAD
+        [read] = await _with_progress([DocumentRead.model_validate(document)])
+        return DocumentDetail(
+            **read.model_dump(),
+            download_url=storage.presigned_url(
+                document.storage_key, DOWNLOAD_URL_SECONDS, filename=document.filename
+            )
+            if uploaded
+            else None,
         )
-        return LLMHealth(
-            status="ok" if chat.ok and embedding.ok else "error",
-            mode="proxy" if settings.LLM_API_BASE else "direct",
-            chat=chat,
-            embedding=embedding,
+
+    async def list_chunks(
+        self, user: User, document_id: uuid.UUID, *, limit: int, offset: int
+    ) -> Page[ChunkRead]:
+        document = await self._get(user, document_id, WorkspaceRole.VIEWER)
+        rows, total = await ChunkRepository(self.session).list_page(
+            document.id, limit=limit, offset=offset
+        )
+        items = [ChunkRead.model_validate(c) for c in rows]
+        return Page(items=items, total=total, limit=limit, offset=offset)
+
+    # Direct browser upload: init, PUT to storage, complete --------------------------------
+
+    async def init_upload(
+        self, user: User, workspace_id: uuid.UUID, data: DocumentUploadInit
+    ) -> DocumentUpload:
+        """Create the document as `pending_upload` and sign a POST straight to storage."""
+        await self.workspaces.require_role(user, workspace_id, WorkspaceRole.EDITOR)
+        filename = clean_filename(data.filename)
+        content_type = check_upload(filename, data.size_bytes, data.content_type)
+        document = await self._new_or_retried(workspace_id, data.sha256)
+        if document is None:
+            document = Document(
+                workspace_id=workspace_id,
+                uploaded_by=user.id,
+                filename=filename,
+                content_type=content_type,
+                size_bytes=data.size_bytes,
+                sha256=data.sha256,
+                storage_key="",
+            )
+            document.storage_key = original_key(workspace_id, document.id)
+            self.documents.add(document)
+        else:  # the same file again after an upload that never completed
+            document.filename, document.content_type = filename, content_type
+            document.size_bytes, document.uploaded_by = data.size_bytes, user.id
+        await self._commit_new()
+        post = storage.presigned_post(
+            document.storage_key, max_upload_bytes(), content_type, UPLOAD_URL_SECONDS
+        )
+        return DocumentUpload(
+            document=DocumentRead.model_validate(document),
+            upload=UploadTarget(url=post.url, fields=post.fields),
         )
 
+    async def complete(self, user: User, document_id: uuid.UUID) -> DocumentRead:
+        """Check the object really arrived (HEAD), then queue it. Calling it twice is fine."""
+        document = await self._get(user, document_id, WorkspaceRole.EDITOR)
+        if document.status != DocumentStatus.PENDING_UPLOAD:
+            return DocumentRead.model_validate(document)
+        try:
+            stored = await storage.head(document.storage_key)
+        except NotFound as exc:
+            raise BadRequest("The file hasn't been uploaded yet") from exc
+        if stored.size != document.size_bytes:
+            await storage.delete(document.storage_key)
+            raise BadRequest(
+                f"The upload is {stored.size} bytes but {document.size_bytes} were announced. "
+                "Upload it again."
+            )
+        document.status = DocumentStatus.QUEUED
+        await self.session.commit()
+        _queue_ingest(document.id)
+        return DocumentRead.model_validate(document)
 
-async def _check_chat() -> str | None:
-    await llm.complete([{"role": "user", "content": "Reply with: ok"}], max_tokens=1)
-    return None
+    # Multipart upload through the API (API clients, tests, the seed) -----------------------
+
+    async def upload_file(
+        self,
+        user: User,
+        workspace_id: uuid.UUID,
+        *,
+        filename: str,
+        content_type: str | None,
+        file: BinaryIO,
+    ) -> DocumentRead:
+        await self.workspaces.require_role(user, workspace_id, WorkspaceRole.EDITOR)
+        filename = clean_filename(filename)
+        sha256, size = await run_in_threadpool(_digest, file)
+        content_type = check_upload(filename, size, content_type)
+        document = await self._new_or_retried(workspace_id, sha256)
+        if document is None:
+            document = Document(
+                workspace_id=workspace_id,
+                uploaded_by=user.id,
+                filename=filename,
+                content_type=content_type,
+                size_bytes=size,
+                sha256=sha256,
+                storage_key="",
+            )
+            document.storage_key = original_key(workspace_id, document.id)
+            self.documents.add(document)
+        # Stored before the commit: a failed commit leaves an orphan the nightly purge removes.
+        await storage.upload(document.storage_key, file, content_type)
+        document.filename, document.content_type, document.size_bytes = filename, content_type, size
+        document.status = DocumentStatus.QUEUED
+        await self._commit_new()
+        _queue_ingest(document.id)
+        return DocumentRead.model_validate(document)
+
+    # Reindex and delete --------------------------------------------------------------------
+
+    async def reindex(
+        self, user: User, document_id: uuid.UUID, *, reparse: bool = False
+    ) -> DocumentRead:
+        """Chunk and embed again, from the stored text unless `reparse` (or it never parsed)."""
+        document = await self._get(user, document_id, WorkspaceRole.EDITOR)
+        if document.status == DocumentStatus.PENDING_UPLOAD:
+            raise BadRequest("The file hasn't been uploaded yet")
+        if document.status in (DocumentStatus.QUEUED, DocumentStatus.PROCESSING):
+            raise Conflict("The document is already being processed")
+        reuse = document.status == DocumentStatus.READY and not reparse
+        document.status, document.error = DocumentStatus.QUEUED, None
+        await self.session.commit()
+        _queue_ingest(document.id, reuse_extracted=reuse)
+        return DocumentRead.model_validate(document)
+
+    async def delete(self, user: User, document_id: uuid.UUID) -> None:
+        """Soft delete now (it leaves every list and search); files and chunks go in a task."""
+        document = await self._get(user, document_id, WorkspaceRole.EDITOR)
+        document.deleted_at = utcnow()
+        await self.session.commit()
+        try:
+            delete_document.delay(str(document.id))
+        except Exception:  # documents.purge_deleted catches up later
+            logger.exception("Could not queue the deletion of document %s", document.id)
+
+    # Helpers -------------------------------------------------------------------------------
+
+    async def _get(self, user: User, document_id: uuid.UUID, min_role: WorkspaceRole) -> Document:
+        """The document, if the user's role in its workspace allows. Strangers get a 404."""
+        document = await self.documents.get(document_id)
+        if document is None:
+            raise NotFound("Document not found")
+        try:
+            await self.workspaces.require_role(user, document.workspace_id, min_role)
+        except NotFound as exc:
+            raise NotFound("Document not found") from exc
+        return document
+
+    async def _new_or_retried(self, workspace_id: uuid.UUID, sha256: str) -> Document | None:
+        """Dedup on the file's SHA-256: None for a new file, the earlier row for a retried
+        upload. A file already uploaded to this workspace is a 409."""
+        existing = await self.documents.get_by_sha256(workspace_id, sha256)
+        if existing is None or existing.status == DocumentStatus.PENDING_UPLOAD:
+            return existing
+        raise Conflict(f'This file is already in the workspace, as "{existing.filename}"')
+
+    async def _commit_new(self) -> None:
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:  # the same file, uploaded at the same moment
+            await self.session.rollback()
+            raise Conflict("This file is already in the workspace") from exc
 
 
-async def _check_embedding() -> str | None:
-    [vector] = await llm.embed(["ping"])
-    if len(vector) != settings.EMBEDDING_DIMENSIONS:
-        return (
-            f"The model returns {len(vector)} dimensions but EMBEDDING_DIMENSIONS is "
-            f"{settings.EMBEDDING_DIMENSIONS}"
-        )
-    return None
-
-
-async def _timed(model: str, check: Callable[[], Awaitable[str | None]]) -> LLMCheck:
-    """Run one check; an AppError or a returned message marks it failed."""
-    started = time.perf_counter()
+def _queue_ingest(document_id: uuid.UUID, *, reuse_extracted: bool = False) -> None:
     try:
-        error = await check()
-    except AppError as exc:
-        error = exc.detail
-    latency_ms = round((time.perf_counter() - started) * 1000)
-    return LLMCheck(ok=error is None, model=model, latency_ms=latency_ms, error=error)
+        ingest_document.delay(str(document_id), reuse_extracted)
+    except Exception:  # left `queued`: documents.reap_stuck queues it again
+        logger.exception("Could not queue the ingestion of document %s", document_id)
+
+
+async def _with_progress(documents: list[DocumentRead]) -> list[DocumentRead]:
+    """Fill `progress` for documents being processed, from the keys the ingest task writes."""
+    processing = [d for d in documents if d.status == DocumentStatus.PROCESSING]
+    if not processing:
+        return documents
+    try:
+        values = await redis_client.mget([progress_key(d.id) for d in processing])
+    except Exception:
+        logger.warning("Could not read document progress", exc_info=True)
+        return documents
+    for document, value in zip(processing, values, strict=True):
+        if value:
+            document.progress = Progress.model_validate(json.loads(value))
+    return documents
 
 
 BASE_SYSTEM_PROMPT = (
@@ -296,6 +868,12 @@ class Prompt:
     messages: list[ChatMessage]
     prompt_tokens: int  # as counted for the budget (the provider's count may differ slightly)
     dropped: int  # older history messages that did not fit
+
+
+def join_prompts(*prompts: str | None) -> str | None:
+    """Workspace then conversation instructions, as one system prompt addition."""
+    text = "\n\n".join(p.strip() for p in prompts if p and p.strip())
+    return text or None
 
 
 def input_budget(model: str) -> int:
@@ -340,21 +918,17 @@ def build_prompt(
     )
 
 
-def check_model(model: str) -> str:
-    """Refuse models outside LLM_ALLOWED_MODELS (when set). The proxy validates the rest."""
-    allowed = settings.LLM_ALLOWED_MODELS
-    if allowed and model not in allowed:
-        raise BadRequest(f"Model '{model}' is not available")
-    return model
-
-
 class ConversationService:
-    """Conversations belong to one user: anyone else gets a 404, as if they didn't exist."""
+    """Conversations belong to one user: anyone else gets a 404, as if they didn't exist.
+
+    A conversation in a workspace also needs its user to be a member (any role) of it.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self.conversations = ConversationRepository(session)
         self.messages = MessageRepository(session)
+        self.workspaces = WorkspaceService(session)
 
     async def get(self, user: User, conversation_id: uuid.UUID) -> Conversation:
         conversation = await self.conversations.get_for_user(conversation_id, user.id)
@@ -363,19 +937,39 @@ class ConversationService:
         return conversation
 
     async def list_page(
-        self, user: User, *, archived: bool, query: str | None, limit: int, offset: int
+        self,
+        user: User,
+        *,
+        archived: bool,
+        query: str | None,
+        workspace_id: uuid.UUID | None = None,
+        limit: int,
+        offset: int,
     ) -> Page[ConversationRead]:
         rows, total = await self.conversations.list_page(
-            user.id, archived=archived, query=query, limit=limit, offset=offset
+            user.id,
+            archived=archived,
+            query=query,
+            workspace_id=workspace_id,
+            limit=limit,
+            offset=offset,
         )
         items = [ConversationRead.model_validate(c) for c in rows]
         return Page(items=items, total=total, limit=limit, offset=offset)
 
     async def create(self, user: User, data: ConversationCreate) -> Conversation:
+        """A new conversation. In a workspace, the model defaults to the workspace's."""
+        default_model = settings.LLM_CHAT_MODEL
+        if data.workspace_id:
+            access = await self.workspaces.require_role(
+                user, data.workspace_id, WorkspaceRole.VIEWER
+            )
+            default_model = access.workspace.default_model or default_model
         conversation = self.conversations.add(
             Conversation(
                 user_id=user.id,
-                model=check_model(data.model or settings.LLM_CHAT_MODEL),
+                workspace_id=data.workspace_id,
+                model=check_model(data.model or default_model),
                 system_prompt=data.system_prompt,
                 temperature=data.temperature,
             )
@@ -404,6 +998,8 @@ class ConversationService:
                 conversation.archived_at = None
         if changes.get("model") is not None:
             check_model(changes["model"])
+        if changes.get("workspace_id") is not None:
+            await self.workspaces.require_role(user, changes["workspace_id"], WorkspaceRole.VIEWER)
         for name in ("model", "pinned"):  # not nullable: null means "leave as is"
             if name in changes and changes[name] is None:
                 del changes[name]
@@ -462,13 +1058,20 @@ class ChatService:
         HTTP error, before any event is sent. The stream itself never uses this session.
         """
         conversation = await self.conversations.get(user, conversation_id)
+        workspace_prompt = None
+        if conversation.workspace_id:
+            # Checked on every message: someone removed from the workspace loses access now.
+            access = await WorkspaceService(self.session).require_role(
+                user, conversation.workspace_id, WorkspaceRole.VIEWER
+            )
+            workspace_prompt = access.workspace.system_prompt
         model = check_model(data.model) if data.model else conversation.model
         recent = await self.messages.recent_history(conversation.id, HISTORY_LIMIT)
         prompt = build_prompt(
             question=data.content,
             history=[{"role": m.role, "content": m.content} for m in reversed(recent)],
             model=model,
-            system_prompt=conversation.system_prompt,
+            system_prompt=join_prompts(workspace_prompt, conversation.system_prompt),
         )
         if prompt.dropped:
             logger.info(

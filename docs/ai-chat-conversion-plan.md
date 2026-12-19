@@ -674,7 +674,7 @@ much domain logic poorly, or making `domain_driven` the default.
 | ~~0~~ | ~~Remove items and orders from all three structures, tests, seed and frontend. Change the Postgres image to pgvector. New initial migration with `CREATE EXTENSION vector`.~~ ✅ | ~~0.5–1 day~~ |
 | ~~1~~ | ~~Cookiecutter prompts, hooks (key handling, connectivity and dimension check), `core/llm.py`, `/models`, `/health/llm`.~~ ✅ | ~~1 day~~ |
 | ~~2~~ | ~~Conversations and messages, streaming chat with SSE, stop and cancel, title task, per-user rate limit. Minimal chat UI.~~ ✅ | ~~2–3 days~~ |
-| 3 | Workspaces, members and invites. Documents with presigned upload, ingest worker, chunking and embedding, status UI. | 3–4 days |
+| ~~3~~ | ~~Workspaces, members and invites. Documents with presigned upload, ingest worker, chunking and embedding, status UI.~~ ✅ | ~~3–4 days~~ |
 | 4 | Retrieval (vector, then hybrid), citations in prompt and UI, workspace-scoped chat. | 2 days |
 | 5 | Polish: branching and regenerate, summarization, export, feedback, cost display, conversation search, reranker option. | 2–4 days |
 | 6 | Docs, CI, run the generated project's test suite for each structure, production compose check. | 1 day |
@@ -747,6 +747,55 @@ two structures saves about 20–30%.
   render as plain text (`pre-wrap`); phase 4 citation chips need `react-markdown`. `api.ts`
   has `stream()` (SSE over `fetch`, with the 401 refresh before the stream opens) and `ChatEvent`.
   There is no rename, pin or archive UI yet, though the API supports all three.
+
+### Notes from phase 3
+
+- **Left for later:** `documents.reembed_workspace` and the `reembed` CLI (§5.3), for a change of
+  embedding model. Chunks already record `embedding_model` and `embedding_dims` on their
+  document, so the task can find what is stale. Chunk metadata has `headings`, `page` and
+  `page_end`, but no character offsets.
+- **Progress is polled, not streamed.** `documents.ingest_document` writes
+  `doc:{id}:progress` (`{stage, done, total}`) to Redis; `GET /workspaces/{id}/documents`
+  merges it in with one `MGET`, and the UI polls every 2 s only while a document is `queued` or
+  `processing`. The key is kept during `retrying`, so the badge shows the retry. SSE progress
+  events would need a pub/sub channel; not worth it for this.
+- **Parsers** (`app/core/extraction.py`): pypdf (pure Python, keeps page numbers as
+  `<!-- page N -->` markers, which chunking turns into `page`/`page_end`), python-docx (headings,
+  lists, tables to markdown), BeautifulSoup + markdownify for HTML, and plain decoding (UTF-8,
+  then Latin-1) for text, markdown and CSV. `filetype` sniffs magic bytes and is pure Python, so
+  the Dockerfile needs no `libmagic`. markitdown was rejected (it pulls in magika/onnxruntime and
+  loses page numbers); docling or unstructured are the upgrade path for scanned PDFs and layout.
+  Scanned PDFs fail with "No text found in the PDF. Scanned pages need OCR, which isn't supported yet".
+- **Token counting** uses tiktoken `cl100k_base` for every model (`llm.count_text_tokens`), as a
+  stable size budget rather than an exact count. It loads litellm's bundled encoding file, so it
+  works offline (tiktoken otherwise downloads it on first use).
+- **Retries:** `autoretry_for=(TooManyRequests, ServiceUnavailable, OSError)`. A proxy that
+  cannot reach its upstream reports `InternalServerError`; `llm._to_app_error` walks the cause
+  chain for `APIConnectionError`/`httpx.TransportError` and maps it to `ServiceUnavailable`, so
+  it is retried. The last attempt fails the document with a readable message instead of raising.
+  Under Celery 5.7 an eager `apply()` raises `Retry` rather than running the retry inline, so
+  `test_documents.py` runs the final attempt with `apply(..., retries=task.max_retries)`.
+- **Uploads:** MinIO answers CORS preflights for any origin by default. On AWS S3 the bucket needs
+  a CORS rule allowing `POST` from `FRONTEND_URL` (see the README). The multipart fallback
+  (`POST /workspaces/{id}/documents/upload`) is used by the UI when `crypto.subtle` is missing
+  (plain `http://` off localhost); Starlette receives the whole body before the size check, so put
+  a body-size limit in the reverse proxy too (nginx `client_max_body_size`).
+- **Beyond §7:** `GET /workspaces/{id}/invites` and `DELETE /workspaces/{id}/invites/{invite_id}`
+  for the Members tab, `POST /workspaces/{id}/documents/upload`, and `?reparse=true` on reindex
+  (without it a `ready` document reuses its stored `extracted.md`). Chunks are paged with
+  `limit`/`offset`.
+- **Deleting a workspace** soft-deletes it and its documents and sets `workspace_id = NULL` on
+  its conversations (they stay, as plain chats). `documents.purge_deleted` removes files and rows
+  after an hour, then workspaces with no documents left, then S3 objects with no row.
+- **Where phase 4 plugs in:** `ChatService.start` already re-checks membership and joins the
+  workspace's system prompt (`prompt.join_prompts`). Retrieval reads `document_chunks` filtered by
+  `workspace_id` (indexed) and `documents.status = 'ready'`; the HNSW index uses
+  `vector_cosine_ops` or `halfvec_cosine_ops` (`models/document.py: EMBEDDING_OPS`), so query
+  with `<=>` and cast the query vector the same way. `content_tsv` (`english`) exists either way.
+- **Frontend:** react-router 8 (declarative `BrowserRouter`/`Routes`) and react-query. `/` and
+  `/c/:id` share one layout route, so the URL change after the first message keeps the same
+  `Chat` (and its stream) mounted. Shared queries live in `src/queries.ts`. Login honours
+  `?next=` (local paths only), which the invite page uses.
 
 ---
 

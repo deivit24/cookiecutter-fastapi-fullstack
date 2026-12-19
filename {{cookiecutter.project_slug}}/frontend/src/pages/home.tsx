@@ -1,4 +1,4 @@
-import { Link } from "../router";
+import { Link } from "react-router";
 
 // Shown at "/" to visitors who are not signed in. Signed-in users get the chat there.
 export function Home() {

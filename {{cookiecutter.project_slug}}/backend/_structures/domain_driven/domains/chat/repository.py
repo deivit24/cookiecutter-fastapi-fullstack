@@ -32,6 +32,7 @@ class ConversationRepository:
         *,
         archived: bool,
         query: str | None,
+        workspace_id: uuid.UUID | None = None,
         limit: int,
         offset: int,
     ) -> tuple[list[Conversation], int]:
@@ -43,6 +44,8 @@ class ConversationRepository:
         ]
         if query:
             conditions.append(col(Conversation.title).icontains(query, autoescape=True))
+        if workspace_id:
+            conditions.append(col(Conversation.workspace_id) == workspace_id)
         total = (
             await self.session.exec(
                 select(func.count()).select_from(Conversation).where(*conditions)
@@ -63,6 +66,14 @@ class ConversationRepository:
 
     async def delete(self, conversation: Conversation) -> None:
         await self.session.delete(conversation)
+
+    async def detach_workspace(self, workspace_id: uuid.UUID) -> None:
+        """Turn a deleted workspace's conversations into plain chats."""
+        await self.session.exec(
+            update(Conversation)
+            .where(col(Conversation.workspace_id) == workspace_id)
+            .values(workspace_id=None)
+        )
 
 
 class MessageRepository:

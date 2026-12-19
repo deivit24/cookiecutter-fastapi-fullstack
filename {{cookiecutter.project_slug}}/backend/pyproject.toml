@@ -22,6 +22,14 @@ dependencies = [
     # Releases are frequent and occasionally break things: pinned to one minor version.
     "litellm>=1.114,<1.115",
     "httpx>=0.28",
+    # Knowledge base: vectors, token counts, parsers (see app/core/extraction.py for why these).
+    "pgvector>=0.5.1,<0.6",
+    "tiktoken>=0.14,<0.15",
+    "pypdf>=7.4,<8",
+    "python-docx>=1.2,<2",
+    "beautifulsoup4>=4.15,<5",
+    "markdownify>=1.2,<2",
+    "filetype>=1.2,<2",
 {%- if cookiecutter.use_flower == "y" %}
     "flower>=2.0",
 {%- endif %}

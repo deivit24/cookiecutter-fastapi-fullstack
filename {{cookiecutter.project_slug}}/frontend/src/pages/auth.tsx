@@ -1,6 +1,12 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, login } from "../api";
-import { Link, navigate, queryParam } from "../router";
+import { Link, useNavigate, useSearchParams } from "react-router";
+
+// Where to go after logging in: a local path only (no open redirect to another site).
+export function nextPath(params: URLSearchParams): string {
+  const next = params.get("next");
+  return next?.startsWith("/") && !next.startsWith("//") ? next : "/";
+}
 
 /** Form shell: handles submit, busy state and error/success messages. */
 function AuthForm(props: {
@@ -46,13 +52,15 @@ function AuthForm(props: {
 const field = (data: FormData, name: string) => String(data.get(name) ?? "");
 
 export function Login() {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
   return (
     <AuthForm
       title="Log in"
       submit="Log in"
       onSubmit={async (data) => {
         await login(field(data, "username"), field(data, "password"));
-        navigate("/");
+        navigate(nextPath(params));
       }}
       footer={
         <>
@@ -114,12 +122,14 @@ export function Register() {
 
 export function VerifyEmail() {
   const [state, setState] = useState<"working" | "done" | string>("working");
+  const [params] = useSearchParams();
+  const token = params.get("token") ?? "";
   useEffect(() => {
-    api("/auth/verify-email", { method: "POST", json: { token: queryParam("token") ?? "" } }).then(
+    api("/auth/verify-email", { method: "POST", json: { token } }).then(
       () => setState("done"),
       (err: Error) => setState(err.message),
     );
-  }, []);
+  }, [token]);
   return (
     <div className="card narrow">
       <h1>Email verification</h1>
@@ -153,6 +163,8 @@ export function ForgotPassword() {
 }
 
 export function ResetPassword() {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
   return (
     <AuthForm
       title="Choose a new password"
@@ -160,7 +172,7 @@ export function ResetPassword() {
       onSubmit={async (data) => {
         await api("/auth/reset-password", {
           method: "POST",
-          json: { token: queryParam("token") ?? "", new_password: field(data, "password") },
+          json: { token: params.get("token") ?? "", new_password: field(data, "password") },
         });
         navigate("/login");
       }}

@@ -40,10 +40,16 @@ async def list_conversations(
     service: ConversationServiceDep,
     archived: bool = False,
     q: Annotated[str | None, Query(max_length=200, description="Search in titles")] = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> Page[ConversationRead]:
     """Your conversations: pinned first, then the most recently active."""
     return await service.list_page(
-        user, archived=archived, query=q, limit=page.limit, offset=page.offset
+        user,
+        archived=archived,
+        query=q,
+        workspace_id=workspace_id,
+        limit=page.limit,
+        offset=page.offset,
     )
 
 

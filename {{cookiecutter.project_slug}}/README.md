@@ -171,10 +171,20 @@ Conversations live under `/api/v1/conversations` and belong to one user (others 
 ## Files & background jobs
 
 - **Uploads:** `app/core/storage.py` stores files in S3 (MinIO locally). Hand out short-lived
-  *presigned* URLs, so the bucket stays private.
+  *presigned* URLs, so the bucket stays private. Workspace documents go from the browser straight
+  to the bucket with a presigned POST (size and content type are part of the signed policy), then
+  `POST /documents/{id}/complete` queues ingestion. MinIO allows this cross-origin upload out of
+  the box; on AWS S3, add a bucket CORS rule that allows `POST` (and `GET` for downloads) from
+  your `FRONTEND_URL`. Limits: `MAX_UPLOAD_MB`, and PDF, Word, Markdown, text, CSV or HTML only.
+- **Ingestion:** the `worker-ingest` service (`-Q ingest --concurrency=2`, hard time limit 15 min)
+  extracts text, splits it into heading-aware chunks (`CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`),
+  embeds them with `LLM_EMBEDDING_MODEL` and stores them in pgvector. A document whose file can't
+  be read, or whose embedding keeps failing, ends as `failed` with the reason; fix it and press
+  *Reindex*.
 - **Celery:** the `worker` consumes the `default` queue (emails, cleanup) and the `llm` queue
   (conversation titles), set with `-Q default,llm`. `beat` runs scheduled jobs: the nightly purge of
-  expired refresh tokens, and every 5 minutes marks chat replies stuck in `streaming` as failed.
+  expired refresh tokens, every 5 minutes marks chat replies stuck in `streaming` as failed, every
+  10 minutes fails or requeues stuck documents, and nightly purges deleted documents and workspaces.
   Queues are set in `task_routes` in `app/core/celery_app.py`, next to the schedules.
 
 ## Tests

@@ -4,8 +4,16 @@ from collections.abc import Awaitable, Callable
 
 from app.core import llm
 from app.core.config import settings
-from app.core.exceptions import AppError
+from app.core.exceptions import AppError, BadRequest
 from app.schemas.llm import LLMCheck, LLMHealth, ModelList
+
+
+def check_model(model: str) -> str:
+    """Refuse models outside LLM_ALLOWED_MODELS (when set). The proxy validates the rest."""
+    allowed = settings.LLM_ALLOWED_MODELS
+    if allowed and model not in allowed:
+        raise BadRequest(f"Model '{model}' is not available")
+    return model
 
 
 class LLMService:
