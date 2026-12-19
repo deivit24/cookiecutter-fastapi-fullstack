@@ -27,7 +27,7 @@ x-backend-deps: &backend-deps
 
 services:
   postgres:
-    image: postgres:{{ cookiecutter.postgres_version }}-alpine
+    image: pgvector/pgvector:pg{{ cookiecutter.postgres_version }}
     env_file: .envs/.local/.postgres
     volumes:
       - postgres_data:/var/lib/postgresql/data

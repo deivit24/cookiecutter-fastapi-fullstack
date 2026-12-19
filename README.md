@@ -16,16 +16,16 @@ make create-superuser username=admin password=change-me-please
 | Area | Choice |
 |---|---|
 | API | FastAPI, fully async |
-| Database | PostgreSQL, SQLModel (async, asyncpg), Alembic migrations |
+| Database | PostgreSQL with pgvector, SQLModel (async, asyncpg), Alembic migrations |
 | Auth | Built-in JWT auth (PyJWT + pwdlib/argon2): registration, email verification, login by username or email, rotating refresh tokens with reuse detection, logout, password reset, change password, Redis rate limiting |
 | Background jobs | Celery worker + beat on Redis, optional Flower dashboard |
 | Files | S3 via boto3: MinIO locally, AWS S3 (or any S3-compatible store) in production; presigned URLs |
 | Email | Sent through Celery; Mailpit catches every email locally |
-| Frontend (optional) | React + Vite + TypeScript: login, sign-up, email verification, password reset, shop, orders |
-| Starter resources | users, items (with image upload), orders (stock reservation, status transitions, confirmation email) |
+| Frontend (optional) | React + Vite + TypeScript: login, sign-up, email verification, password reset |
+| Starter resources | users |
 | Local dev | `make dev`: one command, hot reload everywhere, auto-migrate and seed |
 | Production | Docker Compose + Traefik with automatic Let's Encrypt HTTPS |
-| Quality | pytest suite (30 tests) that runs against all three code structures, ruff, mypy, uv |
+| Quality | pytest suite that runs against all three code structures, ruff, mypy, uv |
 | CI (optional) | GitHub Actions or GitLab CI: lint + type-check, tests, frontend build |
 
 ## Options
@@ -51,8 +51,8 @@ All three share `app/core/` (config, db, security, email, storage, Celery, rate 
 layered                     flat                  domain_driven
 app/api/routes/*.py         app/routes.py         app/domains/auth/{models,schemas,repository,service,router,tasks}.py
 app/api/deps.py             app/deps.py           app/domains/users/...
-app/services/*.py           app/services.py       app/domains/items/...
-app/repositories/*.py       app/repositories.py   app/domains/orders/...
+app/services/*.py           app/services.py
+app/repositories/*.py       app/repositories.py
 app/models/*.py             app/models.py
 app/schemas/*.py            app/schemas.py
 app/tasks/*.py              app/tasks.py

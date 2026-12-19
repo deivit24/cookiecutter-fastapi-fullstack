@@ -3,7 +3,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, UploadFile, status
+from fastapi import APIRouter, Depends, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.core.db import SessionDep
@@ -13,12 +13,6 @@ from app.core.schemas import Message, Page
 from app.deps import CurrentUser, SuperUser
 from app.schemas import (
     EmailRequest,
-    ItemCreate,
-    ItemRead,
-    ItemUpdate,
-    OrderCreate,
-    OrderRead,
-    OrderStatusUpdate,
     PasswordChange,
     PasswordResetConfirm,
     RefreshRequest,
@@ -29,7 +23,7 @@ from app.schemas import (
     UserRead,
     UserUpdateMe,
 )
-from app.services import AuthService, ItemService, OrderService, UserService
+from app.services import AuthService, UserService
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -154,94 +148,3 @@ async def update_user(
     user_id: uuid.UUID, data: UserAdminUpdate, _: SuperUser, service: UserServiceDep
 ) -> UserRead:
     return UserRead.model_validate(await service.admin_update(user_id, data))
-
-
-items_router = APIRouter(prefix="/items", tags=["items"])
-
-
-def get_item_service(session: SessionDep) -> ItemService:
-    return ItemService(session)
-
-
-ItemServiceDep = Annotated[ItemService, Depends(get_item_service)]
-
-
-@items_router.get("", response_model=Page[ItemRead])
-async def list_items(
-    page: PaginationDep,
-    service: ItemServiceDep,
-    search: Annotated[str | None, Query(max_length=100)] = None,
-) -> Page[ItemRead]:
-    return await service.list_items(page.limit, page.offset, search)
-
-
-@items_router.get("/{item_id}", response_model=ItemRead)
-async def get_item(item_id: uuid.UUID, service: ItemServiceDep) -> ItemRead:
-    return service.to_read(await service.get_item(item_id))
-
-
-@items_router.post("", response_model=ItemRead, status_code=status.HTTP_201_CREATED)
-async def create_item(data: ItemCreate, _: SuperUser, service: ItemServiceDep) -> ItemRead:
-    return service.to_read(await service.create_item(data))
-
-
-@items_router.patch("/{item_id}", response_model=ItemRead)
-async def update_item(
-    item_id: uuid.UUID, data: ItemUpdate, _: SuperUser, service: ItemServiceDep
-) -> ItemRead:
-    return service.to_read(await service.update_item(item_id, data))
-
-
-@items_router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_item(item_id: uuid.UUID, _: SuperUser, service: ItemServiceDep) -> None:
-    await service.delete_item(item_id)
-
-
-@items_router.put("/{item_id}/image", response_model=ItemRead)
-async def upload_item_image(
-    item_id: uuid.UUID, image: UploadFile, _: SuperUser, service: ItemServiceDep
-) -> ItemRead:
-    item = await service.set_image(item_id, image.file, image.content_type, image.size)
-    return service.to_read(item)
-
-
-orders_router = APIRouter(prefix="/orders", tags=["orders"])
-
-
-def get_order_service(session: SessionDep) -> OrderService:
-    return OrderService(session)
-
-
-OrderServiceDep = Annotated[OrderService, Depends(get_order_service)]
-
-
-@orders_router.post("", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
-async def create_order(data: OrderCreate, user: CurrentUser, service: OrderServiceDep) -> OrderRead:
-    return OrderRead.model_validate(await service.create_order(user, data))
-
-
-@orders_router.get("", response_model=Page[OrderRead])
-async def list_orders(
-    user: CurrentUser, page: PaginationDep, service: OrderServiceDep, all_users: bool = False
-) -> Page[OrderRead]:
-    """Your orders. Superusers may pass `all_users=true` to see everyone's."""
-    return await service.list_orders(user, page.limit, page.offset, all_users)
-
-
-@orders_router.get("/{order_id}", response_model=OrderRead)
-async def get_order(order_id: uuid.UUID, user: CurrentUser, service: OrderServiceDep) -> OrderRead:
-    return OrderRead.model_validate(await service.get_order(user, order_id))
-
-
-@orders_router.post("/{order_id}/cancel", response_model=OrderRead)
-async def cancel_order(
-    order_id: uuid.UUID, user: CurrentUser, service: OrderServiceDep
-) -> OrderRead:
-    return OrderRead.model_validate(await service.cancel_order(user, order_id))
-
-
-@orders_router.patch("/{order_id}/status", response_model=OrderRead)
-async def update_order_status(
-    order_id: uuid.UUID, data: OrderStatusUpdate, user: SuperUser, service: OrderServiceDep
-) -> OrderRead:
-    return OrderRead.model_validate(await service.update_status(user, order_id, data.status))

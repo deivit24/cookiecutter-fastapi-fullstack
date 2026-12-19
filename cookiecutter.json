@@ -41,7 +41,7 @@
       "__prompt__": "How should the backend code be organised?",
       "layered": "layered       - app/models, app/services, app/repositories, app/api ...",
       "flat": "flat          - one module per concern: app/models.py, app/services.py ...",
-      "domain_driven": "domain_driven - app/domains/<users|auth|items|orders>/..."
+      "domain_driven": "domain_driven - app/domains/<users|auth>/..."
     },
     "use_react_frontend": "Include a React (Vite + TypeScript) frontend?",
     "use_flower": "Include Flower (Celery monitoring dashboard)?",

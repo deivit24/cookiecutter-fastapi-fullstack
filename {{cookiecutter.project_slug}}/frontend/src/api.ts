@@ -15,21 +15,6 @@ export type User = {
   is_superuser: boolean;
   is_verified: boolean;
 };
-export type Item = {
-  id: string;
-  name: string;
-  description: string | null;
-  price: string;
-  stock: number;
-  image_url: string | null;
-};
-export type Order = {
-  id: string;
-  status: "pending" | "paid" | "shipped" | "cancelled";
-  total: string;
-  created_at: string;
-  lines: { item_id: string | null; item_name: string; unit_price: string; quantity: number }[];
-};
 
 export class ApiError extends Error {
   constructor(

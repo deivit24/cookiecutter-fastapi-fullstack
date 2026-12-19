@@ -23,27 +23,16 @@ LAYERED = STRUCTURES / "layered"
 MAPPING: dict[str, tuple[str, str]] = {
     "models/user.py": ("domains/users/models.py", "models.py"),
     "models/auth.py": ("domains/auth/models.py", "models.py"),
-    "models/item.py": ("domains/items/models.py", "models.py"),
-    "models/order.py": ("domains/orders/models.py", "models.py"),
     "schemas/user.py": ("domains/users/schemas.py", "schemas.py"),
     "schemas/auth.py": ("domains/auth/schemas.py", "schemas.py"),
-    "schemas/item.py": ("domains/items/schemas.py", "schemas.py"),
-    "schemas/order.py": ("domains/orders/schemas.py", "schemas.py"),
     "repositories/user.py": ("domains/users/repository.py", "repositories.py"),
     "repositories/refresh_token.py": ("domains/auth/repository.py", "repositories.py"),
-    "repositories/item.py": ("domains/items/repository.py", "repositories.py"),
-    "repositories/order.py": ("domains/orders/repository.py", "repositories.py"),
     "tasks/auth.py": ("domains/auth/tasks.py", "tasks.py"),
-    "tasks/orders.py": ("domains/orders/tasks.py", "tasks.py"),
     "services/auth.py": ("domains/auth/service.py", "services.py"),
     "services/user.py": ("domains/users/service.py", "services.py"),
-    "services/item.py": ("domains/items/service.py", "services.py"),
-    "services/order.py": ("domains/orders/service.py", "services.py"),
     "api/deps.py": ("domains/auth/deps.py", "deps.py"),
     "api/routes/auth.py": ("domains/auth/router.py", "routes.py"),
     "api/routes/users.py": ("domains/users/router.py", "routes.py"),
-    "api/routes/items.py": ("domains/items/router.py", "routes.py"),
-    "api/routes/orders.py": ("domains/orders/router.py", "routes.py"),
     "seed.py": ("seed.py", "seed.py"),
     "wiring.py": ("wiring.py", "wiring.py"),
 }
@@ -64,8 +53,6 @@ DDD_PACKAGES = {
     "domains/users/__init__.py": "Users: profiles and account administration.",
     "domains/auth/__init__.py": "Authentication: registration, email verification, tokens, "
     "password reset.",
-    "domains/items/__init__.py": "Items: the product catalogue.",
-    "domains/orders/__init__.py": "Orders: checkout, stock reservation and order lifecycle.",
 }
 
 FLAT_DOCSTRINGS = {

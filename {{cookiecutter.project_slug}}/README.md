@@ -26,7 +26,7 @@ make create-superuser username=admin password=change-me-please
 | Flower          | http://localhost:5555                 | Celery task monitor                |
 {%- endif %}
 
-`make dev` seeds a demo user (**demo** / **demo-password**), six items and one order.
+`make dev` seeds a demo user (**demo** / **demo-password**).
 Port already in use? Change it in `.env` (e.g. `API_PORT=8001`) and run `make dev` again.
 
 ## Everyday commands
@@ -43,7 +43,7 @@ Run `make` to list them all.
 | `make makemigrations m="add phone"` | Autogenerate a migration after changing models. |
 | `make migrate` | Apply migrations. |
 | `make seed` | Re-run the (idempotent) demo seed. |
-| `make test args="-k orders"` | Run the test-suite inside Docker. |
+| `make test args="-k auth"` | Run the test-suite inside Docker. |
 | `make lint` / `make format` / `make typecheck` | Ruff and mypy. |
 | `make lock` | Re-lock Python deps after editing `backend/pyproject.toml`. |
 
@@ -57,7 +57,7 @@ Code is grouped by **technical layer**. Each layer only imports from the layers 
 backend/app/
 ├── api/
 │   ├── deps.py            # current user / superuser dependencies
-│   └── routes/            # auth.py, users.py, items.py, orders.py
+│   └── routes/            # auth.py, users.py
 ├── services/              # business rules + transactions
 ├── repositories/          # all SQL queries live here
 ├── models/                # SQLModel tables
@@ -90,9 +90,7 @@ Code is grouped by **business domain**. Each domain owns its whole vertical slic
 backend/app/
 ├── domains/
 │   ├── auth/              # registration, verification, tokens, password reset
-│   ├── users/             # profiles, admin user management
-│   ├── items/             # product catalogue
-│   └── orders/            # checkout, stock, order lifecycle
+│   └── users/             # profiles, admin user management
 │       ├── models.py      # SQLModel tables
 │       ├── schemas.py     # request/response bodies
 │       ├── repository.py  # SQL queries
@@ -138,8 +136,8 @@ Email links point at `FRONTEND_URL` (`/verify-email?token=…`, `/reset-password
 
 ## Files & background jobs
 
-- **Uploads:** `PUT /api/v1/items/{id}/image` stores the file in S3 (MinIO locally). Responses contain
-  short-lived *presigned* URLs, so the bucket stays private.
+- **Uploads:** `app/core/storage.py` stores files in S3 (MinIO locally). Hand out short-lived
+  *presigned* URLs, so the bucket stays private.
 - **Celery:** the `worker` sends emails; `beat` runs scheduled jobs (nightly purge of expired refresh tokens).
   Add schedules in `app/core/celery_app.py`.
 
