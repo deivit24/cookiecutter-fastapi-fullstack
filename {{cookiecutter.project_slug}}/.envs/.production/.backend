@@ -37,6 +37,8 @@ LLM_ALLOWED_MODELS=[]
 MAX_UPLOAD_MB={{ cookiecutter.max_upload_mb }}
 RAG_HYBRID_SEARCH={{ 'true' if cookiecutter.use_hybrid_search == 'y' else 'false' }}
 RERANK_MODEL={{ cookiecutter.rerank_model if cookiecutter.use_reranker == 'y' else '' }}
+# Rewrite follow-up questions into standalone search queries (one more LLM call each).
+RAG_REWRITE_QUESTIONS=false
 {%- if cookiecutter.use_flower == "y" %}
 
 # Flower dashboard login (https://flower.{{ cookiecutter.domain_name }})

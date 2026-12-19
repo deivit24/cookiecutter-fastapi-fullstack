@@ -676,7 +676,7 @@ much domain logic poorly, or making `domain_driven` the default.
 | ~~2~~ | ~~Conversations and messages, streaming chat with SSE, stop and cancel, title task, per-user rate limit. Minimal chat UI.~~ ✅ | ~~2–3 days~~ |
 | ~~3~~ | ~~Workspaces, members and invites. Documents with presigned upload, ingest worker, chunking and embedding, status UI.~~ ✅ | ~~3–4 days~~ |
 | ~~4~~ | ~~Retrieval (vector, then hybrid), citations in prompt and UI, workspace-scoped chat.~~ ✅ | ~~2 days~~ |
-| 5 | Polish: branching and regenerate, summarization, export, feedback, cost display, conversation search, reranker option. | 2–4 days |
+| ~~5~~ | ~~Polish: branching and regenerate, summarization, export, feedback, cost display, conversation search, reranker option.~~ ✅ | ~~2–4 days~~ |
 | 6 | Docs, CI, run the generated project's test suite for each structure, production compose check. | 1 day |
 
 That is about **2–3 weeks** for one developer, keeping all three code structures. Dropping one or
@@ -879,6 +879,116 @@ two structures saves about 20–30%.
   citations on reload, the presigned PDF, `use_kb=false`, and embeddings returning 503 while
   the chat still answers. The seeded document fails when the LLM is down at `make dev`; it
   recovers with *Reindex*.
+
+### Notes from phase 5
+
+- **Left for phase 6:**
+  - **A browser pass over the chat UI.** The live run drove the API, both workers and the fake
+    LLM end to end. The frontend was type-checked, built, and served by the dev server
+    (`markdown.tsx` and `chat.tsx` compile with `rehype-highlight`), but nobody clicked
+    through branch arrows, edit, rename/pin/archive or export in a browser.
+  - **Bundle size.** `npm run build` warns about a chunk over 500 kB. It was already 505 kB
+    before this phase; highlighting adds about 167 kB (53 kB gzipped). Split by route
+    (`React.lazy` for the workspace pages) and load the highlighter lazily.
+  - **Message content search.** `?q=` still searches titles only (case-insensitive `ILIKE`,
+    `%`/`_` escaped). Content search needs a GIN index on `to_tsvector(messages.content)`
+    (§4.1), and a decision on the text search config, since chats aren't always English.
+  - **Not built:** a persisted branch choice (the UI keeps it in memory, and a reload shows
+    the newest branch, as the server does), showing or clearing the summary in the UI, a
+    conversation's total cost, rerank cost (LiteLLM reports 0 for proxy reranks; not stored),
+    and an admin view of feedback.
+  - **Python dependencies:** none were added (rerank is part of `litellm`), so `uv.lock` is
+    unchanged. The frontend adds `rehype-highlight` 7.0.2, pinned exactly, with the lockfile
+    updated.
+- **Branches (decisions):**
+  - A question's parent is an assistant reply, or None for a first message; a reply's parent
+    is its question. `POST .../messages` resolves `parent_id` three ways: left out means the
+    newest message (the API default, and what old clients get); explicit `null` means a new
+    root; an id must be a reply in the same conversation (else 404), and a question gives 400.
+    The tree therefore always alternates, which the `< 2/3 >` arrows rely on.
+  - `regenerate` accepts the reply *or* its question, so a question whose reply failed can be
+    retried. The new reply is a sibling; nothing is deleted.
+  - History is `MessageRepository.branch()`: a recursive CTE up from the leaf, with its depth
+    capped at `limit` (`HISTORY_LIMIT` 200), so a long conversation is never walked in full.
+    `Message.in_history` (a model property, shared by the service and the task) drops failed
+    and empty replies as before. `recent_history()` is gone.
+  - `GET /conversations/{id}` returns every branch; the client computes the path
+    (`frontend/src/branches.ts`: the chosen child at each fork, else the one leading to the
+    newest message). `message.created` now carries the question's `parent_id`.
+  - Migration `0005` backfills existing conversations as one chain (`lag(id) OVER (PARTITION
+    BY conversation_id ORDER BY created_at, id)`).
+- **Summaries (decisions):**
+  - `ChatStream._prompt` queues `chat.summarize_conversation(conversation_id, upto_id)` when
+    `Prompt.dropped > 0`. `upto` leaves the newest `SUMMARY_KEEP_MESSAGES` (6) out, so the
+    next prompts fit again instead of overflowing on every message. A Redis
+    `SET summarize:{id} NX EX 120` allows one queued job per conversation.
+  - The task walks the branch from `upto`, stopping at the old `summary_upto_message_id`.
+    If it meets it, the old summary is extended (`Previous summary:` in the prompt). If not,
+    it starts from the root and overwrites the summary (races are prevented by the NX key, not
+    checked). It sizes its input with the title model's window, using the same
+    `max(window - answer, window / 2)` floor as the chat prompt, dropping the oldest turns.
+    It skips the call when nothing fits.
+  - The prompt uses the summary only if `summary_upto_message_id` is on the branch being
+    answered. The walk stops there, and those messages are replaced by the summary. It is
+    appended to the **one** system message (some providers reject a second one) and left out
+    rather than raising 413 if it doesn't fit. `summary_upto_message_id` has no foreign key:
+    messages already reference conversations, and a cycle would need `use_alter`.
+- **Reranker and rewriting (decisions):**
+  - `llm.rerank()` calls `litellm.arerank` with the `litellm_proxy/` prefix, which posts
+    Cohere-shaped JSON to `{LLM_API_BASE}/v1/rerank`. It returns `Ranked(index, score)` and
+    skips repeated or out-of-range indexes. Errors come out as `openai.APIError` subclasses,
+    so `_translate_errors` maps them. `user` is accepted but not forwarded by LiteLLM for
+    rerank.
+  - With `RERANK_MODEL`, the search returns `HYBRID_CANDIDATES` (40) passages and the
+    reranker picks `k`; the reranker's relevance replaces the search score, in citations too.
+    There is no call for one candidate or fewer. Any failure is logged, and the search order
+    stands (`/search` too).
+  - **Gotcha:** `retrieve()` now commits its read-only transaction before reranking, so the
+    session holds no pooled connection during the HTTP call. `RetrievedChunk`s are built
+    before that commit.
+  - `RAG_REWRITE_QUESTIONS` (default off) rewrites with `LLM_TITLE_MODEL`, `temperature=0`,
+    from the last 6 messages, and only when there is history. It is skipped for `/search`.
+    A failure searches the question as asked. The `retrieval` event gains `query`, what was
+    actually searched. The model still answers the user's own words.
+  - "Answered without the knowledge base" is saved as `messages.retrieval_error` (the event's
+    message), so a reloaded reply still shows the notice.
+- **Export and feedback:** `GET .../export?format=md|json&leaf_id=` exports one branch
+  (default: the newest), as an attachment with an ASCII slug filename. Rendering is pure
+  (`services/export.py`, `domains/chat/export.py`). `message_feedback` has one row per (reply,
+  user), with a check constraint on rating ±1. `POST /messages/{mid}/feedback` upserts and
+  `DELETE` clears. A message in someone else's conversation is a 404, a question is 400. The
+  feedback is returned on `MessageRead.feedback`. The routes live in a second router
+  (`messages_router`) in the conversations module.
+- **Gotchas:**
+  - Tests that overflow the history now reach `summarize_conversation.delay()`, and under
+    eager Celery its `asyncio.run` can't nest. The error was swallowed, so the chat passed,
+    but noisily. `queued_titles` (test_chat) and `no_background_tasks` (test_retrieval) stub
+    it too; `test_branches.py` records both chat tasks. The summarizer test restores
+    `LLM_CONTEXT_WINDOW` first: the title model shares that fallback.
+  - **`make dev` now passes `--renew-anon-volumes`.** The frontend's `/app/node_modules` is an
+    anonymous volume that survives `--build`, so a dependency added after the first `make
+    dev` was missing in the dev container ("Failed to resolve import rehype-highlight"). It
+    is the only anonymous volume; data volumes are named and unaffected.
+  - The pytest filter for LiteLLM's `ReadOnly` TypedDict warning also matches the plural
+    wording ("Items ... are using"), which the rerank types trigger.
+  - `bob_headers` moved to `conftest.py` (three modules used it).
+- **Frontend:** `src/branches.ts` (pure tree helpers), `src/sidebar.tsx` (title search with a
+  250 ms debounce, Today/Yesterday/7/30 days/Older groups, pin, inline rename, archive with an
+  *Archived* view, delete; on react-query as `useConversations`), and `chat.tsx` (drafts get
+  real ids from `message.created`; edit sends the question's `parent_id`; regenerate; 👍/👎
+  with an optional comment on 👎; export of the branch on screen through `download()` in
+  `api.ts`, since the export needs the auth header). Usage (model, tokens, cost, latency)
+  shows on hover. `rehype-highlight` runs after `rehype-sanitize` with `detect: false`
+  (fenced blocks with a language only), and has a small GitHub-like colour set in
+  `styles.css`.
+- **Live run:** the generated layered stack (`use_reranker=y`, `RAG_REWRITE_QUESTIONS=true`,
+  `LLM_CONTEXT_WINDOW=1500`) against a stdlib fake OpenAI server (models, hashed embeddings,
+  streamed and plain completions, `/v1/rerank`). It covered: ingest by `worker-ingest`; a
+  reranked retrieval through `/v1/rerank`; a rewritten follow-up being the embedded text; a
+  regenerate with another model; an edit branch; cost from `x-litellm-response-cost`;
+  feedback; export of two branches; a worker-written title found by title search; a reranker
+  answering 503 while the chat still answered with citations; and a summary written by the
+  `llm` worker and then present in the next prompt.
 
 ---
 

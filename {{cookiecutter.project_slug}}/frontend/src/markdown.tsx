@@ -1,6 +1,8 @@
-// Assistant replies as Markdown (GitHub flavour), sanitized, with clickable citations [n].
+// Assistant replies as Markdown (GitHub flavour), sanitized, with clickable citations [n] and
+// highlighted code blocks.
 import type { ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeHighlight from "rehype-highlight";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { Citation } from "./api";
@@ -10,6 +12,10 @@ const CITE_TEXT = /\[(\d+)\]/g;
 // Raw HTML is never parsed (no rehype-raw), so the only ids are the footnote ids remark-rehype
 // writes, already prefixed with "user-content-": prefixing them again would break the links.
 const SANITIZE_SCHEMA = { ...defaultSchema, clobberPrefix: "" };
+// Highlighting runs after sanitizing: the only classes it adds are its own `hljs-*` spans.
+// Fenced blocks with a language (```python) are highlighted; others are left plain, because
+// guessing the language of every block is slow and often wrong.
+const HIGHLIGHT_OPTIONS = { detect: false, ignoreMissing: true };
 
 // The few mdast fields the citation plugin touches.
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };
@@ -90,7 +96,7 @@ export function Markdown(props: {
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkCitations]}
-        rehypePlugins={[[rehypeSanitize, SANITIZE_SCHEMA]]}
+        rehypePlugins={[[rehypeSanitize, SANITIZE_SCHEMA], [rehypeHighlight, HIGHLIGHT_OPTIONS]]}
         components={components}
       >
         {text}

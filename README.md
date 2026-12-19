@@ -21,8 +21,10 @@ make create-superuser username=admin password=change-me-please
 | Background jobs | Celery worker + beat on Redis, optional Flower dashboard |
 | Files | S3 via boto3: MinIO locally, AWS S3 (or any S3-compatible store) in production; presigned URLs |
 | Email | Sent through Celery; Mailpit catches every email locally |
-| Frontend (optional) | React + Vite + TypeScript: login, sign-up, email verification, password reset |
-| Starter resources | users |
+| AI chat | Provider-agnostic through LiteLLM (your proxy, or providers directly): streamed replies (SSE) with stop, edit and regenerate branches, rolling summaries of long chats, titles, export (Markdown/JSON), feedback, per-reply tokens and cost |
+| Knowledge base | Workspaces with members and invites; documents uploaded straight to S3, ingested by a Celery worker into pgvector; vector or hybrid search, optional reranker and question rewriting, cited answers |
+| Frontend (optional) | React + Vite + TypeScript: chat with branches, citations and code highlighting; conversation search, pin, rename, archive; workspaces and documents; login, sign-up, email verification, password reset |
+| Starter resources | users, workspaces, documents, conversations |
 | Local dev | `make dev`: one command, hot reload everywhere, auto-migrate and seed |
 | Production | Docker Compose + Traefik with automatic Let's Encrypt HTTPS |
 | Quality | pytest suite that runs against all three code structures, ruff, mypy, uv |
@@ -40,6 +42,12 @@ make create-superuser username=admin password=change-me-please
 | `ci_tool` | `github` · `gitlab` · `none` | Pipeline that lints and runs the tests. |
 | `python_version` | `3.14` · `3.13` | |
 | `postgres_version` | `17` · `16` | |
+| `litellm_base_url` | URL or blank | Your LiteLLM proxy; blank calls providers directly. The API key is asked for after generation and never stored in the replay file. |
+| `default_chat_model`, `title_model` | model names | Chat model, and the cheap one for titles, summaries and question rewriting. |
+| `embedding_model`, `embedding_dimensions` | model name, integer | Must match; `detect_embedding_dimensions=y` checks it against the endpoint. |
+| `use_hybrid_search` | `y` · `n` | Fuse vector search with Postgres full-text search. |
+| `use_reranker`, `rerank_model` | `n` · `y`, model name | Rerank retrieved passages (`RERANK_MODEL`). |
+| `max_upload_mb` | integer | Document upload limit. |
 | `domain_name`, `author_*` | | Used for Traefik routes, Let's Encrypt and email defaults. |
 
 ### Code structures

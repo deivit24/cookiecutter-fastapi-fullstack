@@ -167,7 +167,34 @@ Conversations live under `/api/v1/conversations` and belong to one user (others 
 - History is fitted into the model's context window, newest first, keeping `LLM_RESPONSE_TOKENS`
   free for the answer. Unknown proxy aliases use `LLM_CONTEXT_WINDOW`.
 - Titles are written by a Celery task with `LLM_TITLE_MODEL` after the first reply.
-- Sending is limited to `CHAT_MESSAGES_PER_MINUTE` per user.
+- Sending is limited to `CHAT_MESSAGES_PER_MINUTE` per user (regenerating counts too).
+
+**Branches.** Messages form a tree through `parent_id`. A message follows the newest message
+by default. Send `parent_id` (an earlier reply) to edit a question: the edit becomes a sibling
+of the original, and only its own branch is sent to the model. `parent_id: null` starts again
+from the top. `POST /conversations/{id}/messages/{mid}/regenerate {model?, use_kb?}` writes a
+new reply to the same question and keeps the old one. `GET /conversations/{id}` returns every
+branch; the UI shows one, with `< 2/3 >` arrows wherever there are versions.
+
+**Long conversations.** When the history no longer fits, the `chat.summarize_conversation`
+task (on the `llm` queue, with `LLM_TITLE_MODEL`) folds all but the newest turns of the branch
+into `conversations.summary`. The following prompts carry that summary in the system prompt
+instead of those messages. A summary is only used on the branch it was written from, and each
+new one extends the last. If the task can't run, the chat still works; it just forgets the
+oldest turns.
+
+**More endpoints.**
+
+| Endpoint | |
+|---|---|
+| `GET /conversations?q=&archived=&workspace_id=` | Your conversations, pinned first. `q` searches titles (case-insensitive, literal). |
+| `PATCH /conversations/{id}` | Rename (`title`), `pinned`, `archived`, `model`, `system_prompt`... |
+| `GET /conversations/{id}/export?format=md\|json&leaf_id=` | Download one branch (default: the newest). |
+| `POST /messages/{mid}/feedback {rating: 1\|-1, comment?}` | Rate a reply; `DELETE` clears it. Others' messages are a 404. |
+
+Each reply stores its model, tokens, cost (from the proxy's `x-litellm-response-cost`, or
+LiteLLM's price list) and latency; the UI shows them when you hover over the reply. Code
+blocks with a language are highlighted.
 
 ## Knowledge base (retrieval and citations)
 
@@ -187,7 +214,9 @@ A conversation created with a `workspace_id` answers from that workspace's docum
   `GET /conversations/{id}`. The UI shows them as chips and a sources list; a chip opens the
   file through a presigned URL, at the page for PDFs.
 - If the query can't be embedded (the embedding model is down), the message is still
-  answered, without context: `retrieval` has `status: "unavailable"` and a `message`.
+  answered, without context: `retrieval` has `status: "unavailable"` and a `message`, which
+  is also saved on the reply as `retrieval_error`. A reranker or question rewrite that fails
+  only loses its improvement (the search order, or the question as asked), and is logged.
 - `POST /workspaces/{id}/search {query, k?}` (any member) runs retrieval on its own and
   returns the passages with their scores. The *Documents* tab has a search box for it.
 
@@ -197,6 +226,8 @@ A conversation created with a `workspace_id` answers from that workspace's docum
 | `RAG_HYBRID_SEARCH` | from the template option | Fuse vector search with Postgres full-text search (reciprocal rank fusion). |
 | `RAG_MIN_SCORE` | 0 (off) | Cosine-similarity floor for vector matches. Hybrid keyword matches skip it. |
 | `RAG_CONTEXT_TOKENS` | 3000 | Prompt budget for the passages. |
+| `RERANK_MODEL` | from the template option | A rerank model on your proxy (`/v1/rerank`, Cohere-style). The search fetches 40 candidates and the reranker picks the best `RAG_TOP_K`, whose scores become its relevance. |
+| `RAG_REWRITE_QUESTIONS` | `false` | Rewrite follow-ups ("and the second one?") into a standalone search query with `LLM_TITLE_MODEL` first. Better recall in long chats, one more call per message. |
 
 Scores are cosine similarities (1 is best) in vector search, and RRF scores (about 0.016 to
 0.033) in hybrid search, so set `RAG_MIN_SCORE` with vector search in mind. In hybrid search
@@ -227,7 +258,7 @@ usual fix.
   be read, or whose embedding keeps failing, ends as `failed` with the reason; fix it and press
   *Reindex*.
 - **Celery:** the `worker` consumes the `default` queue (emails, cleanup) and the `llm` queue
-  (conversation titles), set with `-Q default,llm`. `beat` runs scheduled jobs: the nightly purge of
+  (conversation titles and summaries), set with `-Q default,llm`. `beat` runs scheduled jobs: the nightly purge of
   expired refresh tokens, every 5 minutes marks chat replies stuck in `streaming` as failed, every
   10 minutes fails or requeues stuck documents, and nightly purges deleted documents and workspaces.
   Queues are set in `task_routes` in `app/core/celery_app.py`, next to the schedules.

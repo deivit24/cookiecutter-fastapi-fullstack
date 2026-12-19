@@ -3,6 +3,7 @@
 from app.repositories.chunk import ChunkRepository
 from app.repositories.conversation import ConversationRepository
 from app.repositories.document import DocumentRepository
+from app.repositories.feedback import FeedbackRepository
 from app.repositories.message import MessageRepository
 from app.repositories.refresh_token import RefreshTokenRepository
 from app.repositories.user import UserRepository
@@ -16,6 +17,7 @@ __all__ = [
     "ChunkRepository",
     "ConversationRepository",
     "DocumentRepository",
+    "FeedbackRepository",
     "MessageRepository",
     "RefreshTokenRepository",
     "UserRepository",

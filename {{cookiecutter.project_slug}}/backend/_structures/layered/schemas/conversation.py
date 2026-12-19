@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
-from typing import Annotated
+from enum import StrEnum
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -53,10 +54,27 @@ class Citation(BaseModel):
     score: float
 
 
+class FeedbackCreate(BaseModel):
+    rating: Literal[-1, 1]  # thumbs down, thumbs up
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class FeedbackRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    message_id: uuid.UUID
+    rating: int
+    comment: str | None
+    updated_at: datetime
+
+
 class MessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    # The message it follows: a reply's question, or the reply a question answers to. Siblings
+    # (same parent) are edits or regenerations; None is the start of the conversation.
+    parent_id: uuid.UUID | None
     role: str
     content: str
     status: str
@@ -67,8 +85,26 @@ class MessageRead(BaseModel):
     latency_ms: int | None
     error: str | None
     citations: list[Citation] | None  # None: no retrieval ran for this reply
+    # Set when the knowledge base couldn't be searched, so the reply was written without it.
+    retrieval_error: str | None
     created_at: datetime
+    feedback: FeedbackRead | None = None  # yours
 
 
 class ConversationDetail(ConversationRead):
+    # Every branch, oldest first. The current branch ends at the newest message: walk
+    # `parent_id` up from it (the UI keeps its own choice when you switch branches).
     messages: list[MessageRead]
+
+
+class ExportFormat(StrEnum):
+    MARKDOWN = "md"
+    JSON = "json"
+
+
+class ConversationExport(BaseModel):
+    """`GET /conversations/{id}/export?format=json`: one branch, oldest first."""
+
+    conversation: ConversationRead
+    messages: list[MessageRead]
+    exported_at: datetime

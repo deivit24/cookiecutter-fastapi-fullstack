@@ -44,8 +44,13 @@ export type Citation = {
   score: number;
 };
 
+// Your rating of a reply.
+export type Feedback = { message_id: string; rating: 1 | -1; comment: string | null; updated_at: string };
+
 export type ChatMessage = {
   id: string;
+  // The message it follows (a reply's question, a question's previous reply); null: the first.
+  parent_id: string | null;
   role: "system" | "user" | "assistant" | "tool";
   content: string;
   status: MessageStatus;
@@ -56,18 +61,23 @@ export type ChatMessage = {
   latency_ms: number | null;
   error: string | null;
   citations: Citation[] | null; // null: the knowledge base wasn't searched for this reply
+  retrieval_error: string | null; // why the knowledge base couldn't be searched, if it couldn't
   created_at: string;
-  notice?: string; // client only: why the knowledge base couldn't be searched (not saved)
+  feedback: Feedback | null;
 };
 
 export type ConversationDetail = Conversation & { messages: ChatMessage[] };
 
-// The events of POST /conversations/{id}/messages, in order (see the backend route).
+// The events of POST /conversations/{id}/messages (and .../regenerate), in order (see the
+// backend route).
 export type ChatEvent =
-  | { event: "message.created"; data: { user_message_id: string; assistant_message_id: string } }
+  | {
+      event: "message.created";
+      data: { user_message_id: string; assistant_message_id: string; parent_id: string | null };
+    }
   | {
       event: "retrieval";
-      data: { status: "ok" | "unavailable"; citations: Citation[]; message?: string };
+      data: { status: "ok" | "unavailable"; citations: Citation[]; query: string; message?: string };
     }
   | { event: "delta"; data: { text: string } }
   | {
@@ -277,6 +287,19 @@ function parseEvent(block: string): { event: string; data: unknown } | null {
     else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
   }
   return data.length ? { event, data: JSON.parse(data.join("\n")) } : null; // ":" lines are comments
+}
+
+// Save a response as a file (e.g. a conversation export): fetch has the auth header, a plain
+// link wouldn't. The name comes from the server's Content-Disposition.
+export async function download(path: string, fallbackName: string) {
+  const res = await request(path, {});
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1];
+  const url = URL.createObjectURL(await res.blob());
+  const link = Object.assign(document.createElement("a"), { href: url, download: name ?? fallbackName });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function login(username: string, password: string) {

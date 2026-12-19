@@ -27,7 +27,7 @@ from app.core.config import settings
 from app.core.db import engine
 from app.core.redis import redis_client
 from app.main import app
-from tests.conftest import API, bearer, login, register
+from tests.conftest import API
 
 pytestmark = pytest.mark.anyio
 
@@ -129,13 +129,9 @@ def queued_titles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     queued: list[str] = []
     task = celery_app.tasks["chat.generate_title"]
     monkeypatch.setattr(task, "delay", lambda conversation_id: queued.append(conversation_id))
+    # Long histories queue a summary (see test_branches.py): not run here either.
+    monkeypatch.setattr(celery_app.tasks["chat.summarize_conversation"], "delay", lambda *a: None)
     return queued
-
-
-@pytest.fixture
-async def bob_headers(client: AsyncClient) -> dict[str, str]:
-    await register(client, "bob")
-    return bearer(await login(client, "bob"))
 
 
 # Conversations ---------------------------------------------------------------------

@@ -164,3 +164,55 @@ button.cite:hover { background: var(--accent); color: white; }
   padding: 0.6rem 0.8rem; font-size: 0.9rem;
 }
 .hit p { margin: 0.3rem 0 0; white-space: pre-wrap; max-height: 9rem; overflow-y: auto; }
+
+/* Conversation list: search, groups, row actions */
+.sidebar input[type="search"] { width: 100%; }
+.sidebar .group h3 {
+  font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--muted); margin: 0.6rem 0.4rem 0.2rem;
+}
+.conversation .actions { display: flex; gap: 0.4rem; flex-shrink: 0; font-size: 0.75rem; }
+.conversation .actions button { visibility: hidden; }
+.conversation:hover .actions button, .conversation:focus-within .actions button { visibility: visible; }
+button.link.danger { color: var(--danger); }
+.rename input { width: 100%; padding: 0.3rem 0.5rem; }
+.small { font-size: 0.85rem; }
+
+/* Thread header, message tools (branches, edit, regenerate, rating) and hover usage */
+.thread-header {
+  display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+  padding: 0.75rem 0; border-bottom: 1px solid var(--border);
+}
+.thread-header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-header .actions { display: flex; gap: 0.6rem; font-size: 0.85rem; color: var(--muted); }
+.message .tools {
+  display: flex; align-items: center; gap: 0.7rem; margin-top: 0.4rem; min-height: 1.2rem;
+  font-size: 0.78rem; color: var(--muted);
+}
+.message.user .tools, .message.user .tools button.link { color: rgba(255, 255, 255, 0.85); }
+.message .tools button.link { font-size: inherit; color: var(--muted); }
+.message .tools > button, .message .tools .meta { opacity: 0; transition: opacity 0.15s; }
+.message:hover .tools > button, .message:hover .tools .meta, .message:focus-within .tools > button,
+.message .tools .rate.active { opacity: 1; }
+.message .tools .meta { margin-left: auto; white-space: nowrap; }
+.branches { display: inline-flex; align-items: center; gap: 0.25rem; font-variant-numeric: tabular-nums; }
+.branches button.link { font-size: 1rem; line-height: 1; padding: 0 0.15rem; }
+.rate { filter: grayscale(1); }
+.rate.active { filter: none; }
+.message .edit { display: flex; flex-direction: column; gap: 0.4rem; min-width: min(560px, 70vw); }
+.message .edit textarea { color: var(--text); }
+.message.user .edit button.link { color: white; }
+.message.user .edit button[type="submit"] { background: white; color: var(--accent); }
+
+/* Code highlighting (rehype-highlight / highlight.js classes), GitHub-like colours */
+.hljs-comment, .hljs-quote { color: #6a737d; font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type, .hljs-doctag { color: #d73a49; }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string { color: #032f62; }
+.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_ { color: #005cc5; }
+.hljs-title, .hljs-title.function_, .hljs-section { color: #6f42c1; }
+.hljs-attr, .hljs-attribute, .hljs-property, .hljs-built_in, .hljs-name { color: #005cc5; }
+.hljs-variable, .hljs-template-variable, .hljs-params { color: #e36209; }
+.hljs-meta, .hljs-tag { color: #22863a; }
+.hljs-deletion { color: #b31d28; }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }

@@ -101,7 +101,7 @@ def unmocked_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refuse(*args: object, **kwargs: object) -> None:
         raise AssertionError("Unmocked LLM call: patch app.core.llm in this test")
 
-    for name in ("acompletion", "aembedding"):
+    for name in ("acompletion", "aembedding", "arerank"):
         monkeypatch.setattr(llm.litellm, name, refuse)
     monkeypatch.setattr(llm, "_fetch_proxy_models", refuse)
 
@@ -178,3 +178,9 @@ async def admin_headers(client: AsyncClient) -> dict[str, str]:
     async with SessionLocal() as session:
         await create_superuser(session, "admin", "admin@example.com", PASSWORD)
     return bearer(await login(client, "admin"))
+
+
+@pytest.fixture
+async def bob_headers(client: AsyncClient) -> dict[str, str]:
+    await register(client, "bob")
+    return bearer(await login(client, "bob"))
