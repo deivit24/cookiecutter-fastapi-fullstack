@@ -580,11 +580,12 @@ schemas/{workspace,document,conversation,chat}.py
 repositories/{workspace,document,chunk,conversation,message}.py
 services/{workspace,document,retrieval,chat,prompt}.py
 tasks/{documents,chat,workspaces}.py
-api/routes/{workspaces,documents,conversations,models}.py
+api/routes/{workspaces,documents,conversations,llm}.py
 ```
 
 They map to the domains `domains/{workspaces,documents,chat}/…`, with `retrieval` and `prompt`
-under `chat`.
+under `chat`. Phase 1 added `schemas/llm.py`, `services/llm.py` and `api/routes/llm.py`
+(`/models` and `/health/llm`), mapped to `domains/llm/…`.
 
 Shared, structure-independent code goes in `app/core/`:
 
@@ -671,7 +672,7 @@ much domain logic poorly, or making `domain_driven` the default.
 | Phase | Scope | Rough effort |
 |---|---|---|
 | ~~0~~ | ~~Remove items and orders from all three structures, tests, seed and frontend. Change the Postgres image to pgvector. New initial migration with `CREATE EXTENSION vector`.~~ ✅ | ~~0.5–1 day~~ |
-| 1 | Cookiecutter prompts, hooks (key handling, connectivity and dimension check), `core/llm.py`, `/models`, `/health/llm`. | 1 day |
+| ~~1~~ | ~~Cookiecutter prompts, hooks (key handling, connectivity and dimension check), `core/llm.py`, `/models`, `/health/llm`.~~ ✅ | ~~1 day~~ |
 | 2 | Conversations and messages, streaming chat with SSE, stop and cancel, title task, per-user rate limit. Minimal chat UI. | 2–3 days |
 | 3 | Workspaces, members and invites. Documents with presigned upload, ingest worker, chunking and embedding, status UI. | 3–4 days |
 | 4 | Retrieval (vector, then hybrid), citations in prompt and UI, workspace-scoped chat. | 2 days |
@@ -680,6 +681,23 @@ much domain logic poorly, or making `domain_driven` the default.
 
 That is about **2–3 weeks** for one developer, keeping all three code structures. Dropping one or
 two structures saves about 20–30%.
+
+---
+
+### Notes from phase 1
+
+- The API key is not a cookiecutter variable: the post-gen hook reads it from `LITELLM_API_KEY`
+  or a `getpass` prompt (skipped without a TTY or with `--no-input`) and writes it only to
+  `.envs/.local/.llm`. Both `.llm` files are created from the committed `.envs/.local/.llm.example`.
+- `use_hybrid_search` and `use_reranker` are gated on settings (`RAG_HYBRID_SEARCH`,
+  `RERANK_MODEL`), not removed by the hook. Nothing reads them until phases 4 and 5.
+- A `localhost` base URL is rewritten to `host.docker.internal` in `.envs/.local/.backend`, and
+  `compose.yml` maps that host, so the containers can reach a proxy on the host machine.
+- **Phase 3:** when the migration that adds `vector(N)` lands, add it to `DIMENSION_FILES` in
+  `hooks/post_gen_project.py`, so a detected dimension mismatch rewrites it too. Use `halfvec` when
+  N > 2000 (the pre-gen hook already warns about it).
+- **Phase 2:** cost (`_hidden_params["response_cost"]`) is not wired yet; read it where messages
+  are stored. `llm.count_tokens` and `llm.context_window` are ready for the token budget.
 
 ---
 

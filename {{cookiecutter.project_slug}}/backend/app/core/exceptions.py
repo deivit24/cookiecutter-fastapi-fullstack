@@ -32,6 +32,24 @@ class Conflict(AppError):
     status_code = 409
 
 
+class PayloadTooLarge(AppError):
+    status_code = 413
+
+
+class TooManyRequests(AppError):
+    status_code = 429
+
+
+class BadGateway(AppError):
+    """An upstream service (e.g. the LLM provider) failed or rejected our credentials."""
+
+    status_code = 502
+
+
+class ServiceUnavailable(AppError):
+    status_code = 503
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _handle_app_error(_: Request, exc: AppError) -> JSONResponse:

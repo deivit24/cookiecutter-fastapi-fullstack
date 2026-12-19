@@ -2,7 +2,7 @@
 
 {{ cookiecutter.description }}
 
-**Stack:** FastAPI (async) · SQLModel + PostgreSQL · Alembic · Celery + Redis · MinIO (S3) ·
+**Stack:** FastAPI (async) · SQLModel + PostgreSQL (pgvector) · LiteLLM · Alembic · Celery + Redis · MinIO (S3) ·
 Mailpit{% if cookiecutter.use_react_frontend == "y" %} · React (Vite + TypeScript){% endif %} · Docker Compose · Traefik
 
 ## Quick start
@@ -133,6 +133,22 @@ The `/forgot-password` and `/resend-verification` responses are the same whether
 exists, so they can't be used to discover which emails are registered.
 
 Email links point at `FRONTEND_URL` (`/verify-email?token=…`, `/reset-password?token=…`).
+
+## Connecting LiteLLM
+
+Every model call goes through `app/core/llm.py` (the LiteLLM SDK). Two modes:
+
+| Mode | Set | Model names |
+|---|---|---|
+| **Proxy** (recommended) | `LLM_API_BASE` in `.envs/.local/.backend`, `LLM_API_KEY` in `.envs/.local/.llm` | The aliases from your proxy's `config.yaml` |
+| **Direct** | `LLM_API_BASE` blank, provider keys (`OPENAI_API_KEY`...) in `.envs/.local/.llm` | LiteLLM names, e.g. `anthropic/claude-sonnet-4-5` |
+
+- `.envs/.local/.llm` and `.envs/.production/.llm` are git-ignored; `.envs/.local/.llm.example` shows the format.
+- A proxy on your machine is reached from the containers as `host.docker.internal`.
+- `GET /api/v1/models` lists the chat models (filter with `LLM_ALLOWED_MODELS`).
+  `GET /api/v1/health/llm` (superuser) makes one tiny completion and one embedding: run it after deploys.
+- `EMBEDDING_DIMENSIONS` must match `LLM_EMBEDDING_MODEL`; `/health/llm` reports a mismatch.
+- Routing, fallbacks, budgets and per-key limits belong in the proxy config, not in this app.
 
 ## Files & background jobs
 

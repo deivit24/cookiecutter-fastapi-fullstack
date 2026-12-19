@@ -19,6 +19,9 @@ dependencies = [
     "celery[redis]>=5.4",
     "redis>=5.2",
     "boto3>=1.35",
+    # Releases are frequent and occasionally break things: pinned to one minor version.
+    "litellm>=1.114,<1.115",
+    "httpx>=0.28",
 {%- if cookiecutter.use_flower == "y" %}
     "flower>=2.0",
 {%- endif %}
@@ -38,6 +41,10 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+filterwarnings = [
+    # Noise from LiteLLM's own TypedDicts, not from this app.
+    "ignore:Item .* is using the `ReadOnly` qualifier:UserWarning",
+]
 
 [tool.ruff]
 line-length = 100

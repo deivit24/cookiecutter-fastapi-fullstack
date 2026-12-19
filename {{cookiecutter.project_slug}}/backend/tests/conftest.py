@@ -13,6 +13,15 @@ os.environ["EMAIL_BACKEND"] = "memory"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
 os.environ["REQUIRE_EMAIL_VERIFICATION"] = "true"
 os.environ["S3_BUCKET"] = "test-media"
+# Tests never reach a real LLM: the unmocked_llm fixture fails any call that isn't patched.
+os.environ["LLM_API_BASE"] = "http://llm.invalid"
+os.environ["LLM_API_KEY"] = "test-key"
+os.environ["LLM_CHAT_MODEL"] = "test-chat"
+os.environ["LLM_TITLE_MODEL"] = "test-chat"
+os.environ["LLM_EMBEDDING_MODEL"] = "test-embed"
+os.environ["EMBEDDING_DIMENSIONS"] = "8"
+os.environ["LLM_ALLOWED_MODELS"] = "[]"
+os.environ["RERANK_MODEL"] = ""
 if not os.environ.get("POSTGRES_DB", "").endswith("_test"):
     os.environ["POSTGRES_DB"] = os.environ.get("POSTGRES_DB", "app") + "_test"
 
@@ -25,6 +34,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlmodel import SQLModel
 
+from app.core import llm
 from app.core.config import settings
 from app.core.db import SessionLocal, engine
 from app.core.email import outbox
@@ -79,6 +89,18 @@ async def clean_state() -> AsyncIterator[None]:
         await connection.execute(text(f"TRUNCATE {tables} CASCADE"))
     outbox.clear()
     await redis_client.flushdb()
+
+
+@pytest.fixture(autouse=True)
+def unmocked_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail loudly if a test reaches LiteLLM without mocking it (see tests/test_llm.py)."""
+
+    async def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Unmocked LLM call: patch app.core.llm in this test")
+
+    for name in ("acompletion", "aembedding"):
+        monkeypatch.setattr(llm.litellm, name, refuse)
+    monkeypatch.setattr(llm, "_fetch_proxy_models", refuse)
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
 
@@ -72,3 +72,22 @@ class EmailRequest(BaseModel):
 class PasswordResetConfirm(BaseModel):
     token: str
     new_password: Password
+
+
+class ModelList(BaseModel):
+    default: str
+    models: list[str]
+
+
+class LLMCheck(BaseModel):
+    ok: bool
+    model: str
+    latency_ms: int
+    error: str | None = None
+
+
+class LLMHealth(BaseModel):
+    status: Literal["ok", "error"]
+    mode: Literal["proxy", "direct"]
+    chat: LLMCheck
+    embedding: LLMCheck

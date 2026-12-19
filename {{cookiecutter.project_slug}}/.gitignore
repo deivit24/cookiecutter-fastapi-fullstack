@@ -1,5 +1,6 @@
 # Secrets
 .envs/.production/
+.envs/.local/.llm
 
 # Python
 __pycache__/

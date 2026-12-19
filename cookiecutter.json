@@ -31,6 +31,25 @@
     "17",
     "16"
   ],
+  "litellm_base_url": "http://localhost:4000",
+  "default_chat_model": "gpt-4o-mini",
+  "title_model": "{{ cookiecutter.default_chat_model }}",
+  "embedding_model": "text-embedding-3-small",
+  "embedding_dimensions": "1536",
+  "detect_embedding_dimensions": [
+    "y",
+    "n"
+  ],
+  "max_upload_mb": "25",
+  "use_hybrid_search": [
+    "y",
+    "n"
+  ],
+  "use_reranker": [
+    "n",
+    "y"
+  ],
+  "rerank_model": "",
   "_copy_without_render": [
     "frontend/src",
     "frontend/index.html",
@@ -50,6 +69,16 @@
       "github": "GitHub Actions (.github/workflows/ci.yml)",
       "gitlab": "GitLab CI (.gitlab-ci.yml)",
       "none": "None"
-    }
+    },
+    "litellm_base_url": "LiteLLM proxy base URL (e.g. https://llm.mycompany.com). Leave blank to call providers directly",
+    "default_chat_model": "Default chat model (a model name your LiteLLM exposes)",
+    "title_model": "Cheap model for conversation titles and summaries",
+    "embedding_model": "Embedding model for the knowledge base",
+    "embedding_dimensions": "Embedding vector size (must match the embedding model)",
+    "detect_embedding_dimensions": "After generating, call the LiteLLM endpoint to list models and confirm the embedding size?",
+    "max_upload_mb": "Maximum document upload size, in MB",
+    "use_hybrid_search": "Use hybrid search (pgvector + Postgres full-text)?",
+    "use_reranker": "Rerank retrieved chunks with a rerank model?",
+    "rerank_model": "Rerank model name (only used when the reranker is on)"
   }
 }
