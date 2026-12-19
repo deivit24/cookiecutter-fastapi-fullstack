@@ -61,6 +61,8 @@ async def database(anyio_backend: str) -> AsyncIterator[None]:
         await conn.close()
 
     async with engine.begin() as connection:
+        # The schema comes from create_all, not the migrations, so enable pgvector here too.
+        await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await connection.run_sync(SQLModel.metadata.drop_all)
         await connection.run_sync(SQLModel.metadata.create_all)
     ensure_bucket()

@@ -1,13 +1,10 @@
 import { useEffect, useState } from "react";
 import { api, isLoggedIn, logout, onAuthChange, type User } from "./api";
 import { ForgotPassword, Login, Register, ResetPassword, VerifyEmail } from "./pages/auth";
-import { Orders } from "./pages/orders";
-import { Shop } from "./pages/shop";
+import { Home } from "./pages/home";
 import { Link, navigate, usePath } from "./router";
 
 const routes: Record<string, () => React.JSX.Element> = {
-  "/": Shop,
-  "/orders": Orders,
   "/login": Login,
   "/register": Register,
   "/verify-email": VerifyEmail,
@@ -33,12 +30,11 @@ export function App() {
     <>
       <header className="topbar">
         <Link to="/">
-          <strong>Shop</strong>
+          <strong>AI Chat</strong>
         </Link>
         <nav>
           {user ? (
             <>
-              <Link to="/orders">My orders</Link>
               <span className="muted">{user.username}</span>
               <button className="link" onClick={() => logout().then(() => navigate("/"))}>
                 Log out
@@ -53,7 +49,7 @@ export function App() {
         </nav>
       </header>
       <main>
-        <Page />
+        {path === "/" ? <Home username={user?.username ?? null} /> : <Page />}
       </main>
     </>
   );

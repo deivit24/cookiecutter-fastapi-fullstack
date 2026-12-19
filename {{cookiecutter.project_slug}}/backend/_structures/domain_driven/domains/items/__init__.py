@@ -1,1 +1,0 @@
-"""Items: the product catalogue."""

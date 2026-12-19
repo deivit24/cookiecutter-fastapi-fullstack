@@ -31,7 +31,7 @@ test:
   extends: .backend
   stage: test
   services:
-    - name: postgres:{{ cookiecutter.postgres_version }}-alpine
+    - name: pgvector/pgvector:pg{{ cookiecutter.postgres_version }}
       alias: postgres
     - name: redis:7-alpine
       alias: redis

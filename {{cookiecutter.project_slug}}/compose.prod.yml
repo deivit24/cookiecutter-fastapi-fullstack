@@ -29,7 +29,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
 
   postgres:
-    image: postgres:{{ cookiecutter.postgres_version }}-alpine
+    image: pgvector/pgvector:pg{{ cookiecutter.postgres_version }}
     restart: unless-stopped
     env_file: .envs/.production/.postgres
     volumes:

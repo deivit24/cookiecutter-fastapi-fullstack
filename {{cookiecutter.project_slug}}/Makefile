@@ -77,7 +77,7 @@ create-superuser: ## make create-superuser username=admin password=secret [email
 
 # ---- Quality -------------------------------------------------------------------------
 
-test: ## Run the test-suite: make test [args="-k orders -x"]
+test: ## Run the test-suite: make test [args="-k auth -x"]
 	$(API) pytest $(args)
 
 lint: ## Lint & check formatting
