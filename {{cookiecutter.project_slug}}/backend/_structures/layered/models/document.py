@@ -17,6 +17,10 @@ STORAGE_PREFIX = "documents/"
 VECTOR_INDEX_LIMIT = 2000
 USE_HALFVEC = settings.EMBEDDING_DIMENSIONS > VECTOR_INDEX_LIMIT
 EMBEDDING_OPS = "halfvec_cosine_ops" if USE_HALFVEC else "vector_cosine_ops"
+# The column type. Queries cast the query vector to it, so `<=>` matches the index's operator.
+EMBEDDING_TYPE = (
+    HALFVEC(settings.EMBEDDING_DIMENSIONS) if USE_HALFVEC else Vector(settings.EMBEDDING_DIMENSIONS)
+)
 
 
 class DocumentStatus(StrEnum):
@@ -103,12 +107,7 @@ class DocumentChunk(UUIDPrimaryKey, table=True):
     meta: dict[str, Any] = Field(
         default_factory=dict, sa_column=Column("metadata", JSONB, nullable=False)
     )
-    embedding: Any = Field(
-        sa_type=HALFVEC(settings.EMBEDDING_DIMENSIONS)
-        if USE_HALFVEC
-        else Vector(settings.EMBEDDING_DIMENSIONS),
-        nullable=False,
-    )
+    embedding: Any = Field(sa_type=EMBEDDING_TYPE, nullable=False)
     created_at: datetime = Field(
         default_factory=utcnow, sa_type=DateTime(timezone=True), nullable=False
     )

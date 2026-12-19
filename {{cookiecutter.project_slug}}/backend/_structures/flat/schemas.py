@@ -226,6 +226,24 @@ class ChunkRead(BaseModel):
     metadata: dict[str, Any] = Field(validation_alias="meta")
 
 
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    k: int | None = Field(default=None, ge=1, le=50)  # None = RAG_TOP_K
+
+
+class SearchHit(BaseModel):
+    """A retrieved passage. `score` is the cosine similarity, or the RRF score when hybrid."""
+
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    filename: str
+    page: int | None
+    page_end: int | None
+    headings: list[str]
+    content: str
+    score: float
+
+
 Temperature = Annotated[float, Field(ge=0, le=2)]
 
 
@@ -264,6 +282,17 @@ class ConversationRead(BaseModel):
     last_message_at: datetime
 
 
+class Citation(BaseModel):
+    """A passage a reply was given; `n` is the number it is cited by, as in [1]."""
+
+    n: int
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    filename: str
+    page: int | None
+    score: float
+
+
 class MessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -277,6 +306,7 @@ class MessageRead(BaseModel):
     cost_usd: float | None
     latency_ms: int | None
     error: str | None
+    citations: list[Citation] | None  # None: no retrieval ran for this reply
     created_at: datetime
 
 
@@ -287,3 +317,5 @@ class ConversationDetail(ConversationRead):
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
     model: str | None = Field(default=None, max_length=255)  # None = the conversation's model
+    # Search the conversation's workspace for context. Ignored without a workspace.
+    use_kb: bool = True

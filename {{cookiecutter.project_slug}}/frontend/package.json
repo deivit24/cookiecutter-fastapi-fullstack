@@ -12,7 +12,10 @@
     "@tanstack/react-query": "^5.108.9",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "react-router": "^8.5.5"
+    "react-markdown": "10.1.0",
+    "react-router": "^8.5.5",
+    "rehype-sanitize": "6.0.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

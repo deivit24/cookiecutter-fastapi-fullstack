@@ -675,7 +675,7 @@ much domain logic poorly, or making `domain_driven` the default.
 | ~~1~~ | ~~Cookiecutter prompts, hooks (key handling, connectivity and dimension check), `core/llm.py`, `/models`, `/health/llm`.~~ ✅ | ~~1 day~~ |
 | ~~2~~ | ~~Conversations and messages, streaming chat with SSE, stop and cancel, title task, per-user rate limit. Minimal chat UI.~~ ✅ | ~~2–3 days~~ |
 | ~~3~~ | ~~Workspaces, members and invites. Documents with presigned upload, ingest worker, chunking and embedding, status UI.~~ ✅ | ~~3–4 days~~ |
-| 4 | Retrieval (vector, then hybrid), citations in prompt and UI, workspace-scoped chat. | 2 days |
+| ~~4~~ | ~~Retrieval (vector, then hybrid), citations in prompt and UI, workspace-scoped chat.~~ ✅ | ~~2 days~~ |
 | 5 | Polish: branching and regenerate, summarization, export, feedback, cost display, conversation search, reranker option. | 2–4 days |
 | 6 | Docs, CI, run the generated project's test suite for each structure, production compose check. | 1 day |
 
@@ -796,6 +796,89 @@ two structures saves about 20–30%.
   `/c/:id` share one layout route, so the URL change after the first message keeps the same
   `Chat` (and its stream) mounted. Shared queries live in `src/queries.ts`. Login honours
   `?next=` (local paths only), which the invite page uses.
+
+### Notes from phase 4
+
+- **Left for phase 5** (hooks in `services/retrieval.py`):
+  - `rerank(query, chunks, k)` returns `chunks[:k]`. With `RERANK_MODEL`, fetch about
+    `HYBRID_CANDIDATES` (40) chunks instead of `k`, rerank through `app.core.llm` (add a
+    `rerank()` wrapper there, never `litellm` directly), then cut to `k`.
+  - `search_query(question)` returns the question. Rewriting follow-ups into standalone
+    questions needs the recent history: `ChatStream` already holds it (`self.history`).
+  - Persisting "answered without the knowledge base": the `retrieval` event says so live, but
+    a reloaded reply only has `citations: null` (the same as "not searched").
+  - Summarization: `Prompt.dropped` is now logged from `ChatStream._prompt`, since the final
+    prompt is built in the stream, after retrieval.
+- **Where retrieval runs:** `ChatService.start` decides whether to search (a workspace,
+  `use_kb`, and at least one ready document via `DocumentRepository.any_ready`). It also builds
+  the prompt once without history or passages, so a question that is too long is still a 413
+  before any event. `ChatStream.events` then embeds the query, searches in its own short
+  `SessionLocal()` (nothing runs in it before the embedding returns, so no connection waits on
+  the LLM), builds the real prompt, sends `retrieval`, and streams. `ChatStream` now carries
+  the question, history and system prompt instead of a finished `Prompt`.
+- **LLM-down fallback (decision):** an `AppError` from `llm.embed` (or any other error in
+  retrieval, logged with its traceback) does not fail the message. The reply is written
+  without context, and the system prompt tells the model the knowledge base couldn't be
+  searched, so it doesn't make things up from nothing. The event is
+  `retrieval {status: "unavailable", citations: [], message}`. A flag on `done` would come too
+  late for the UI, and an `error` event would end the stream. The saved `citations` is `null`.
+  `POST /search` is different: it is a debugging tool, so it answers 503.
+- **`citations` column:** `null` means no retrieval ran, `[]` means it ran and found nothing
+  (the prompt then says "No passage ... matched"). The JSON is
+  `{n, chunk_id, document_id, filename, page, score}` (the `Citation` schema in
+  `schemas/conversation.py`, which comes before `schemas/chat.py` in the flat merge).
+  Only passages that made it into the prompt are cited, numbered as in the prompt.
+- **Index use:** `EMBEDDING_TYPE` in `models/document.py` is both the column type and the
+  query cast, so `<=>` always matches `EMBEDDING_OPS`. `test_the_query_uses_the_hnsw_index`
+  captures the real SQL and checks `EXPLAIN` shows `ix_document_chunks_embedding` (with seq
+  scans and sorts off, because the test table is tiny), for vector and hybrid. Every search
+  sets `hnsw.ef_search = max(100, limit)` and `hnsw.iterative_scan = relaxed_order` with
+  `SET LOCAL`. **Gotcha:** this needs pgvector 0.8+. On older versions, Postgres rejects
+  the unknown `hnsw.` setting once the extension is loaded (see the generated README). Because
+  of the relaxed order, vector results are re-sorted in Python.
+- **Hybrid (deviation from §4.4):** the keyword side ORs the terms of
+  `websearch_to_tsquery('english', q)` (`replace(q::text, ' & ', ' | ')::tsquery`). With the
+  plain AND, a chat question almost never has all of its words in one chunk, and the live run
+  showed the keyword list empty for every real question. §4.4's `kw` CTE also had `LIMIT 40`
+  without an `ORDER BY`, so its 40 were arbitrary. Both lists are now ordered before the
+  limit, then fused with a `FULL JOIN` instead of a scan of every chunk.
+- **`RAG_MIN_SCORE` (decision):** a cosine-similarity floor on the vector candidates, in both
+  modes. Keyword matches in hybrid skip it: a literal match is evidence on its own, and RRF
+  scores (0.016 to 0.033) are no scale for a threshold. 0 means off. (Fake embeddings with
+  only positive components never give negative similarities, but real ones can.)
+- **Prompt:** `RAG_CONTEXT_TOKENS` (new, default 3000) is the passages' budget, capped by what
+  the window leaves after the system prompt and question. Passages are added best first; the
+  first one that doesn't fit stops the list, so the lowest-ranked go first. Then history fills
+  the rest. Passage tokens are counted with `llm.count_text_tokens`, and the final user
+  message with `llm.count_tokens`. `<context>`/`</context>` inside a passage is escaped to
+  `&lt;context>`, so a document cannot close the block. The history keeps the bare question,
+  never old contexts.
+- **Structure:** `services/retrieval.py` maps to `domains/documents/retrieval.py`, not `chat`
+  as §9 suggested. `POST /workspaces/{id}/search` lives in the documents router and needs
+  only chunks and workspaces, so chat depends on documents and not the other way round. In
+  `flat` it is merged after `services/document.py` and before `services/prompt.py`, which
+  imports `RetrievedChunk`.
+- **Tests:** `fake_vector` and the `embeddings` fixture moved from `test_documents.py` to
+  `conftest.py`. `test_retrieval.py` (22 tests) ingests one-chunk documents and searches for a
+  chunk's exact embedded text, which is then first with similarity 1. It checks the rest of
+  the order against cosines computed in the test. The filter test keeps chunks that must not
+  come back (soft-deleted, requeued for reindex, another workspace) and searches for their
+  exact text. Hybrid tests pick a question whose vector favours another document.
+- **Frontend:** `react-markdown` 10.1.0, `remark-gfm` 4.0.1 and `rehype-sanitize` 6.0.0,
+  pinned exactly. `src/markdown.tsx` has a small remark plugin that turns `[n]` in text nodes
+  (not code, not links) into chips. A number the reply wasn't given stays plain text.
+  rehype-sanitize runs with `clobberPrefix: ""`: remark-rehype already prefixes footnote ids
+  with `user-content-`, the default would prefix them twice, and raw HTML is never parsed.
+  `openDocument()` in `api.ts` opens the tab before fetching the presigned URL (popup
+  blockers) and adds `#page=N` for PDFs (the presigned URL is `inline`). The
+  unavailable-retrieval notice is client-only (`ChatMessage.notice`). No code highlighter
+  yet (§8 lists one).
+- **Live run:** a stdlib fake OpenAI server (bag-of-words hashed embeddings, a streamed reply
+  citing [1] and [2]) with the generated layered stack. Upload a `.md` and a two-page PDF,
+  then ingest by the worker, `/search`, chat with `retrieval` and the cited reply, saved
+  citations on reload, the presigned PDF, `use_kb=false`, and embeddings returning 503 while
+  the chat still answers. The seeded document fails when the LLM is down at `make dev`; it
+  recovers with *Reindex*.
 
 ---
 

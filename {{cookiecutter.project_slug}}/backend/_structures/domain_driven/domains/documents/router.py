@@ -8,12 +8,15 @@ from app.core.pagination import PaginationDep
 from app.core.schemas import Page
 from app.domains.auth.deps import CurrentUser, UserRateLimit
 from app.domains.documents.models import DocumentStatus
+from app.domains.documents.retrieval import RetrievalService
 from app.domains.documents.schemas import (
     ChunkRead,
     DocumentDetail,
     DocumentRead,
     DocumentUpload,
     DocumentUploadInit,
+    SearchHit,
+    SearchRequest,
 )
 from app.domains.documents.service import DocumentService
 
@@ -25,7 +28,12 @@ def get_document_service(session: SessionDep) -> DocumentService:
     return DocumentService(session)
 
 
+def get_retrieval_service(session: SessionDep) -> RetrievalService:
+    return RetrievalService(session)
+
+
 DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
+RetrievalServiceDep = Annotated[RetrievalService, Depends(get_retrieval_service)]
 
 
 @documents_router.get("/workspaces/{workspace_id}/documents", response_model=list[DocumentRead])
@@ -118,3 +126,19 @@ async def delete_document(
     document_id: uuid.UUID, user: CurrentUser, service: DocumentServiceDep
 ) -> None:
     await service.delete(user, document_id)
+
+
+@documents_router.post(
+    "/workspaces/{workspace_id}/search",
+    response_model=list[SearchHit],
+    dependencies=[Depends(UserRateLimit("workspace-search", limit=60, window=60))],
+)
+async def search_workspace(
+    workspace_id: uuid.UUID, data: SearchRequest, user: CurrentUser, service: RetrievalServiceDep
+) -> list[SearchHit]:
+    """Retrieval only, best first: what a chat question would be given (for debugging).
+
+    Uses RAG_HYBRID_SEARCH and RAG_MIN_SCORE like the chat; `k` defaults to RAG_TOP_K.
+    A 503 means the embedding model could not be reached.
+    """
+    return await service.search(user, workspace_id, data)

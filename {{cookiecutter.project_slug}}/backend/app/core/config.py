@@ -91,8 +91,10 @@ class Settings(BaseSettings):
     LLM_MAX_RETRIES: int = 2
     LLM_CONTEXT_WINDOW: int = 8192  # fallback when LiteLLM doesn't know the model
     LLM_RESPONSE_TOKENS: int = 2048  # kept free in the context window for the answer
-    RAG_TOP_K: int = 8
+    RAG_TOP_K: int = 8  # passages retrieved per question
+    # Cosine similarity floor for vector matches (0 = off). Hybrid keyword matches skip it.
     RAG_MIN_SCORE: float = 0.0
+    RAG_CONTEXT_TOKENS: int = 3000  # prompt budget for retrieved passages; the rest is history
     RAG_HYBRID_SEARCH: bool = {{ "True" if cookiecutter.use_hybrid_search == "y" else "False" }}
     RERANK_MODEL: str | None = None  # set to rerank retrieved chunks
     CHUNK_TOKENS: int = 800
