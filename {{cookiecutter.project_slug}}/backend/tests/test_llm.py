@@ -76,6 +76,14 @@ async def test_complete_goes_through_the_proxy(monkeypatch: pytest.MonkeyPatch) 
     assert kwargs["max_tokens"] == 5
 
 
+async def test_proxy_without_a_key_gets_a_placeholder(monkeypatch: pytest.MonkeyPatch) -> None:
+    # LiteLLM's proxy client refuses to send a request without a key, even to an open proxy.
+    monkeypatch.setattr(settings, "LLM_API_KEY", None)
+    calls = record_calls(monkeypatch, "acompletion", completion_response("hi"))
+    await llm.complete([{"role": "user", "content": "hi"}])
+    assert calls[0]["api_key"] == llm.NO_KEY_PLACEHOLDER
+
+
 async def test_direct_mode_uses_plain_model_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "LLM_API_BASE", None)
     calls = record_calls(monkeypatch, "aembedding", embedding_response(8))

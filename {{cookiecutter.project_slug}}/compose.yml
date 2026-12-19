@@ -97,7 +97,7 @@ services:
   worker:
     <<: *backend
     # watchfiles restarts the worker when Python files change.
-    command: ["watchfiles", "--filter", "python", "celery -A app.worker worker --loglevel=INFO", "app"]
+    command: ["watchfiles", "--filter", "python", "celery -A app.worker worker -Q default,llm --loglevel=INFO", "app"]
     depends_on: *backend-deps
 
   beat:

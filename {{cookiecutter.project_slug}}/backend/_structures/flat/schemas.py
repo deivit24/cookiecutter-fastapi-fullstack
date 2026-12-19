@@ -91,3 +91,63 @@ class LLMHealth(BaseModel):
     mode: Literal["proxy", "direct"]
     chat: LLMCheck
     embedding: LLMCheck
+
+
+Temperature = Annotated[float, Field(ge=0, le=2)]
+
+
+class ConversationCreate(BaseModel):
+    model: str | None = Field(default=None, max_length=255)  # None = LLM_CHAT_MODEL
+    system_prompt: str | None = Field(default=None, max_length=20_000)
+    temperature: Temperature | None = None
+
+
+class ConversationUpdate(BaseModel):
+    """Only the fields that are sent change."""
+
+    title: str | None = Field(default=None, max_length=255)
+    pinned: bool | None = None
+    archived: bool | None = None
+    model: str | None = Field(default=None, max_length=255)
+    system_prompt: str | None = Field(default=None, max_length=20_000)
+    temperature: Temperature | None = None
+
+
+class ConversationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str | None
+    model: str
+    system_prompt: str | None
+    temperature: float | None
+    pinned: bool
+    archived_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    last_message_at: datetime
+
+
+class MessageRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    role: str
+    content: str
+    status: str
+    model: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    cost_usd: float | None
+    latency_ms: int | None
+    error: str | None
+    created_at: datetime
+
+
+class ConversationDetail(ConversationRead):
+    messages: list[MessageRead]
+
+
+class MessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=100_000)
+    model: str | None = Field(default=None, max_length=255)  # None = the conversation's model

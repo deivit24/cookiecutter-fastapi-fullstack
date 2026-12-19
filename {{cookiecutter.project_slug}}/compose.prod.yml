@@ -83,7 +83,7 @@ services:
 
   worker:
     <<: *backend
-    command: ["celery", "-A", "app.worker", "worker", "--loglevel=INFO"]
+    command: ["celery", "-A", "app.worker", "worker", "-Q", "default,llm", "--loglevel=INFO"]
     depends_on: *backend-deps
 
   beat:

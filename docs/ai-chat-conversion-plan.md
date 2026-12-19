@@ -673,7 +673,7 @@ much domain logic poorly, or making `domain_driven` the default.
 |---|---|---|
 | ~~0~~ | ~~Remove items and orders from all three structures, tests, seed and frontend. Change the Postgres image to pgvector. New initial migration with `CREATE EXTENSION vector`.~~ ✅ | ~~0.5–1 day~~ |
 | ~~1~~ | ~~Cookiecutter prompts, hooks (key handling, connectivity and dimension check), `core/llm.py`, `/models`, `/health/llm`.~~ ✅ | ~~1 day~~ |
-| 2 | Conversations and messages, streaming chat with SSE, stop and cancel, title task, per-user rate limit. Minimal chat UI. | 2–3 days |
+| ~~2~~ | ~~Conversations and messages, streaming chat with SSE, stop and cancel, title task, per-user rate limit. Minimal chat UI.~~ ✅ | ~~2–3 days~~ |
 | 3 | Workspaces, members and invites. Documents with presigned upload, ingest worker, chunking and embedding, status UI. | 3–4 days |
 | 4 | Retrieval (vector, then hybrid), citations in prompt and UI, workspace-scoped chat. | 2 days |
 | 5 | Polish: branching and regenerate, summarization, export, feedback, cost display, conversation search, reranker option. | 2–4 days |
@@ -698,6 +698,55 @@ two structures saves about 20–30%.
   N > 2000 (the pre-gen hook already warns about it).
 - **Phase 2:** cost (`_hidden_params["response_cost"]`) is not wired yet; read it where messages
   are stored. `llm.count_tokens` and `llm.context_window` are ready for the token budget.
+
+### Notes from phase 2
+
+- **Left out of the models:** `conversations.workspace_id`, `summary`, `summary_upto_message_id`
+  and `messages.parent_id`, `citations`. Add them (nullable) in the phase that uses them, with a
+  migration after `0002`. Roles and statuses are plain `String(16)` columns backed by `StrEnum`s
+  in `models/conversation.py`, so new values need no migration.
+- **Where later work plugs in** (`services/chat.py`, `services/prompt.py`):
+  - The workspace membership check (§4.2) belongs in `ChatService.start`, which runs before any
+    event is sent, so it fails as a normal 404 or 403.
+  - The `retrieval` event goes in `ChatStream.events`, between `message.created` and the first
+    `delta`.
+  - RAG context goes into `build_prompt`, which is pure and counts every message against the
+    budget. `Prompt.dropped > 0` means history overflowed: phase 5 enqueues
+    `chat.summarize_conversation` there (today it is only logged).
+  - The model picked for a message is saved as `conversation.model`.
+- **Eager Celery and async code:** tests run tasks eagerly, so a `.delay()` inside a request runs
+  the task inline, and its `asyncio.run` fails inside the running loop. `test_chat.py` replaces
+  `celery_app.tasks["chat.generate_title"].delay` with a recorder, and runs tasks with
+  `anyio.to_thread.run_sync(celery_app.tasks[name], ...)`. Phase 3 ingest tests need the same
+  approach. `ChatStream` also catches errors from `.delay()`, so a missing title never breaks a
+  chat.
+- **Task modules import repositories, never services.** In `flat`, services and tasks are
+  separate modules and services import tasks, so the other direction would be an import cycle.
+  Merged modules share one namespace: avoid common top-level names (`dataclasses.field` is
+  imported as `dataclasses` for that reason). `sync_structures.py` catches clashes as F402/F811.
+- **Queues:** `task_routes` already sends `documents.*` to `ingest`, and the compose worker only
+  runs `-Q default,llm`. Phase 3 must add the `worker-ingest` service (§5.1) in the same change
+  as the first `documents.*` task, or those tasks are never consumed.
+- **`app/core/sse.py`:** `sse_event()` and `EventStreamResponse`. The response closes its
+  generator however the stream ends, so a generator can save its state in `finally` (inside
+  `anyio.CancelScope(shield=True)`). Reuse it for the document progress events. Uvicorn reports
+  ASGI 2.3, where a disconnect cancels the stream; both 2.3 and 2.4 are tested.
+- **Stop:** the Redis key `stop:{mid}` (10-minute TTL) is checked every 5 chunks
+  (`STOP_CHECK_EVERY`). A stopped or disconnected reply keeps its text, is saved as `cancelled`
+  with estimated token counts, and still counts as history.
+- **Cost:** read from the usage chunk's `_hidden_params["response_cost"]`, which LiteLLM fills
+  from the proxy's `x-litellm-response-cost` header. Then `usage.cost`, then the model cost map.
+  Unknown proxy aliases store `NULL`.
+- **Blank `LLM_API_KEY` with a proxy:** LiteLLM's `litellm_proxy/` client refuses to send a
+  request without a key ("Missing credentials"), even to a proxy with no master key. `_common` in
+  `core/llm.py` therefore sends `NO_KEY_PLACEHOLDER` ("no-key") when the key is blank. An open
+  proxy accepts it. A proxy with a master key rejects it, and the API answers 502 "rejected the
+  configured credentials", which points at the real problem.
+- **Frontend:** no `react-router` or `react-query` yet. The tiny router handles `/` and `/c/:id`.
+  Both are worth adding in phase 3: nested `/w/:id` tabs, and polling document status. Replies
+  render as plain text (`pre-wrap`); phase 4 citation chips need `react-markdown`. `api.ts`
+  has `stream()` (SSE over `fetch`, with the 401 refresh before the stream opens) and `ChatEvent`.
+  There is no rename, pin or archive UI yet, though the API supports all three.
 
 ---
 

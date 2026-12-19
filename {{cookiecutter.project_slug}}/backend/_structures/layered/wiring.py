@@ -8,6 +8,7 @@ from fastapi import APIRouter
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.routes.auth import auth_router
+from app.api.routes.conversations import conversations_router
 from app.api.routes.llm import llm_router
 from app.api.routes.users import users_router
 from app.models.user import User
@@ -15,7 +16,7 @@ from app.seed import seed_database
 from app.services.user import UserService
 
 api_router = APIRouter()
-for router in (auth_router, users_router, llm_router):
+for router in (auth_router, users_router, llm_router, conversations_router):
     api_router.include_router(router)
 
 
