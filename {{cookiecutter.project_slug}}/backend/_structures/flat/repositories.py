@@ -221,6 +221,15 @@ class WorkspaceInviteRepository:
 
 # Statuses an ingest task may (re)start from: a retry finds its own `processing`.
 INGESTIBLE = (DocumentStatus.QUEUED, DocumentStatus.PROCESSING)
+# Statuses a reindex of a whole workspace starts again from.
+REQUEUEABLE = (DocumentStatus.READY, DocumentStatus.FAILED)
+
+
+def _embedded_differently(model: str, dimensions: int) -> ColumnElement[bool]:
+    return or_(
+        col(Document.embedding_model).is_distinct_from(model),
+        col(Document.embedding_dimensions).is_distinct_from(dimensions),
+    )
 
 
 class DocumentRepository:
@@ -359,6 +368,46 @@ class DocumentRepository:
             .limit(1)
         )
         return result.first() is not None
+
+    async def stale_workspace_ids(self, model: str, dimensions: int) -> list[uuid.UUID]:
+        """Workspaces with a ready document embedded with another model or size."""
+        result = await self.session.exec(
+            select(Document.workspace_id)
+            .where(
+                Document.status == DocumentStatus.READY,
+                col(Document.deleted_at).is_(None),
+                _embedded_differently(model, dimensions),
+            )
+            .distinct()
+        )
+        return list(result.all())
+
+    async def requeue_in_workspace(
+        self, workspace_id: uuid.UUID, *, stale_for: tuple[str, int] | None
+    ) -> list[tuple[uuid.UUID, bool]]:
+        """Queue a workspace's documents to be embedded again: [(id, was ready)].
+
+        With `stale_for=(model, dimensions)`, only the ready documents embedded with another
+        model or size. Without it, every ready and failed document. Documents that are
+        already queued or processing are left alone.
+        """
+        query = select(Document.id, Document.status).where(
+            Document.workspace_id == workspace_id, col(Document.deleted_at).is_(None)
+        )
+        if stale_for is None:
+            query = query.where(col(Document.status).in_(REQUEUEABLE))
+        else:
+            query = query.where(
+                Document.status == DocumentStatus.READY, _embedded_differently(*stale_for)
+            )
+        rows = (await self.session.exec(query.with_for_update())).all()
+        if rows:
+            await self.session.exec(
+                update(Document)
+                .where(col(Document.id).in_([row[0] for row in rows]))
+                .values(status=DocumentStatus.QUEUED, error=None)
+            )
+        return [(document_id, status == DocumentStatus.READY) for document_id, status in rows]
 
     def add(self, document: Document) -> Document:
         self.session.add(document)

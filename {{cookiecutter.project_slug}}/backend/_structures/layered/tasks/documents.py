@@ -299,6 +299,55 @@ def delete_document(document_id: str) -> bool:
     return asyncio.run(_delete_document(uuid.UUID(document_id)))
 
 
+# documents.reembed_workspace and documents.reembed_stale ---------------------------------
+
+
+async def _requeue_workspace(
+    workspace_id: uuid.UUID, everything: bool
+) -> list[tuple[uuid.UUID, bool]]:
+    current = (settings.LLM_EMBEDDING_MODEL, settings.EMBEDDING_DIMENSIONS)
+    stale_for = None if everything else current
+    async with standalone_session() as session:
+        queued = await DocumentRepository(session).requeue_in_workspace(
+            workspace_id, stale_for=stale_for
+        )
+        await session.commit()
+    return queued
+
+
+@celery_app.task(name="documents.reembed_workspace")
+def reembed_workspace(workspace_id: str, everything: bool = False) -> int:
+    """Queue a workspace's documents for ingestion again; returns how many.
+
+    By default only the stale ones: ready documents embedded with another model or size than
+    LLM_EMBEDDING_MODEL and EMBEDDING_DIMENSIONS (`make reembed`). With `everything`, every
+    ready and failed document (`make reindex`). Ready documents reuse their extracted text,
+    failed ones are parsed again. They leave retrieval while queued, so stale vectors are
+    never compared with the new model's. If a message is lost, `reap_stuck` queues it again.
+    """
+    queued = asyncio.run(_requeue_workspace(uuid.UUID(workspace_id), everything))
+    for document_id, was_ready in queued:
+        ingest_document.delay(str(document_id), was_ready)
+    logger.info("Queued %s documents of workspace %s for embedding", len(queued), workspace_id)
+    return len(queued)
+
+
+async def _stale_workspaces() -> list[uuid.UUID]:
+    async with standalone_session() as session:
+        return await DocumentRepository(session).stale_workspace_ids(
+            settings.LLM_EMBEDDING_MODEL, settings.EMBEDDING_DIMENSIONS
+        )
+
+
+@celery_app.task(name="documents.reembed_stale")
+def reembed_stale() -> int:
+    """One `reembed_workspace` per workspace with stale documents; returns how many."""
+    workspace_ids = asyncio.run(_stale_workspaces())
+    for workspace_id in workspace_ids:
+        reembed_workspace.delay(str(workspace_id))
+    return len(workspace_ids)
+
+
 # beat: documents.reap_stuck --------------------------------------------------------------
 
 

@@ -52,6 +52,11 @@ test:
     S3_PUBLIC_ENDPOINT_URL: http://minio:9000
     S3_ACCESS_KEY: minio
     S3_SECRET_KEY: minio-ci-password
+    # No job may reach a real LLM: tests/conftest.py also points LLM_API_BASE at an
+    # unreachable host and fails any call a test didn't mock. The live smoke suite
+    # (tests_live/, `make test-live`) is outside `testpaths`, so it is never collected here.
+    LLM_API_BASE: http://llm.invalid
+    LLM_API_KEY: ci
   script:
     - uv run python -m app.cli ensure-bucket  # also waits until MinIO is up
     - uv run pytest

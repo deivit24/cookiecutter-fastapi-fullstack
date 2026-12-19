@@ -549,7 +549,7 @@ async def test_title_task_names_the_conversation(
 
     async def title_completion(**kwargs: Any) -> Any:
         calls.append(kwargs)
-        message = {"role": "assistant", "content": ' "Travelling to Lisbon in May." '}
+        message = {"role": "assistant", "content": ' "Lisbon in May." '}
         return litellm.ModelResponse(choices=[{"message": message}])
 
     monkeypatch.setattr(llm.litellm, "acompletion", title_completion)
@@ -557,17 +557,49 @@ async def test_title_task_names_the_conversation(
     # The task runs its own event loop (asyncio.run), so give it a thread.
     title = await anyio.to_thread.run_sync(task, conversation["id"])
 
-    assert title == "Travelling to Lisbon in May"
+    assert title == "Lisbon in May"
     detail = await client.get(f"{API}/conversations/{conversation['id']}", headers=user_headers)
     assert detail.json()["title"] == title
     [call] = calls
     assert call["model"] == f"litellm_proxy/{settings.LLM_TITLE_MODEL}"
-    assert call["max_tokens"] == 30
+    # Thinking is asked to be off, and the cap leaves room for a model that thinks anyway.
+    assert call["reasoning_effort"] == "none"
+    assert call["max_tokens"] >= 500
     assert "Where should I travel in May?" in call["messages"][-1]["content"]
 
     # A conversation that has a title keeps it.
     assert await anyio.to_thread.run_sync(task, conversation["id"]) is None
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "title"),
+    [
+        ("A Weekend Trip To Lisbon In May", "A Weekend Trip To"),
+        ("**Lisbon Travel Tips!**\n\nThe user asked where to travel.", "Lisbon Travel Tips"),
+        ("", None),  # e.g. a reasoning model that spent its budget thinking: no title
+    ],
+)
+async def test_titles_are_at_most_four_words_of_the_first_line(
+    client: AsyncClient,
+    user_headers: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    title: str | None,
+) -> None:
+    stream_reply(monkeypatch, ["Lisbon."])
+    conversation = await new_conversation(client, user_headers)
+    await send(client, user_headers, conversation["id"], "Where should I travel in May?")
+
+    async def title_completion(**kwargs: Any) -> Any:
+        message = {"role": "assistant", "content": answer}
+        return litellm.ModelResponse(choices=[{"message": message}])
+
+    monkeypatch.setattr(llm.litellm, "acompletion", title_completion)
+    task = celery_app.tasks["chat.generate_title"]
+    assert await anyio.to_thread.run_sync(task, conversation["id"]) == title
+    detail = await client.get(f"{API}/conversations/{conversation['id']}", headers=user_headers)
+    assert detail.json()["title"] == title
 
 
 async def test_orphaned_streams_are_failed(client: AsyncClient, user_headers: dict) -> None:

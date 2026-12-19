@@ -733,6 +733,7 @@ async def test_follow_ups_are_rewritten_into_a_standalone_query(
     [rewrite] = rewrites
     assert rewrite["model"] == f"litellm_proxy/{settings.LLM_TITLE_MODEL}"
     assert rewrite["temperature"] == 0
+    assert rewrite["reasoning_effort"] == "none"
     asked = rewrite["messages"][-1]["content"]
     assert "user: When does the office open?" in asked and "assistant: ok" in asked
     assert asked.endswith("Last question: and on fridays?")

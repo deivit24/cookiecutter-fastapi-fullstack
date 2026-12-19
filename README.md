@@ -1,12 +1,14 @@
 # cookiecutter-fastapi-fullstack
 
-A [cookiecutter](https://github.com/cookiecutter/cookiecutter) template for production-ready
-FastAPI projects, in the spirit of
-[cookiecutter-django](https://github.com/cookiecutter/cookiecutter-django).
+A [cookiecutter](https://github.com/cookiecutter/cookiecutter) template for a production-ready,
+**provider-agnostic AI chat app**: FastAPI, LiteLLM, pgvector, Celery and React, in the spirit of
+[cookiecutter-django](https://github.com/cookiecutter/cookiecutter-django). It talks to a
+LiteLLM proxy you already run (or calls the providers directly); it adds no LLM container.
 
 ```bash
 cookiecutter https://github.com/deivit24/cookiecutter-fastapi-fullstack
 cd my_fastapi_project
+# paste your LiteLLM key into .envs/.local/.llm if you skipped the prompt
 make dev
 make create-superuser username=admin password=change-me-please
 ```
@@ -21,14 +23,14 @@ make create-superuser username=admin password=change-me-please
 | Background jobs | Celery worker + beat on Redis, optional Flower dashboard |
 | Files | S3 via boto3: MinIO locally, AWS S3 (or any S3-compatible store) in production; presigned URLs |
 | Email | Sent through Celery; Mailpit catches every email locally |
-| AI chat | Provider-agnostic through LiteLLM (your proxy, or providers directly): streamed replies (SSE) with stop, edit and regenerate branches, rolling summaries of long chats, titles, export (Markdown/JSON), feedback, per-reply tokens and cost |
-| Knowledge base | Workspaces with members and invites; documents uploaded straight to S3, ingested by a Celery worker into pgvector; vector or hybrid search, optional reranker and question rewriting, cited answers |
-| Frontend (optional) | React + Vite + TypeScript: chat with branches, citations and code highlighting; conversation search, pin, rename, archive; workspaces and documents; login, sign-up, email verification, password reset |
-| Starter resources | users, workspaces, documents, conversations |
-| Local dev | `make dev`: one command, hot reload everywhere, auto-migrate and seed |
-| Production | Docker Compose + Traefik with automatic Let's Encrypt HTTPS |
-| Quality | pytest suite that runs against all three code structures, ruff, mypy, uv |
-| CI (optional) | GitHub Actions or GitLab CI: lint + type-check, tests, frontend build |
+| LLM | Every call through one LiteLLM wrapper (`app/core/llm.py`): your proxy (model aliases, spend per user, budgets and fallbacks stay in the proxy), or providers directly. `/models` for the model menu, `/health/llm` after deploys. Errors become clean 429/413/502/503 responses |
+| AI chat | Streamed replies (SSE over POST) with stop, edit and regenerate branches, rolling summaries of long chats, titles, export (Markdown/JSON), feedback, per-reply tokens, cost and latency, per-user rate limit |
+| Knowledge base | Workspaces with members, roles and invites; documents uploaded straight to S3, then parsed, chunked and embedded by their own Celery worker into pgvector; vector or hybrid search, optional reranker and question rewriting, cited answers. `make reembed` switches the embedding model (migration included), `make reindex` reprocesses a workspace |
+| Frontend (optional) | React + Vite + TypeScript: chat with branches, citation chips and code highlighting; conversation search, pin, rename, archive; workspaces, members and documents; login, sign-up, email verification, password reset. Pages and the highlighter load on demand |
+| Local dev | `make dev`: one command, hot reload everywhere, auto-migrate, and a demo user and workspace whose document goes through the real ingest pipeline |
+| Production | Docker Compose + Traefik with automatic Let's Encrypt HTTPS; separate `worker` (default, llm queues) and `worker-ingest` |
+| Quality | pytest suite that runs unchanged against all three code structures and never reaches a real LLM, plus `make test-live`, a smoke suite for your real endpoint; ruff, mypy, uv |
+| CI (optional) | GitHub Actions or GitLab CI: lint + type-check, tests on pgvector, frontend build; no job can reach an LLM |
 
 ## Options
 
@@ -42,23 +44,25 @@ make create-superuser username=admin password=change-me-please
 | `ci_tool` | `github` · `gitlab` · `none` | Pipeline that lints and runs the tests. |
 | `python_version` | `3.14` · `3.13` | |
 | `postgres_version` | `17` · `16` | |
-| `litellm_base_url` | URL or blank | Your LiteLLM proxy; blank calls providers directly. The API key is asked for after generation and never stored in the replay file. |
-| `default_chat_model`, `title_model` | model names | Chat model, and the cheap one for titles, summaries and question rewriting. |
-| `embedding_model`, `embedding_dimensions` | model name, integer | Must match; `detect_embedding_dimensions=y` checks it against the endpoint. |
-| `use_hybrid_search` | `y` · `n` | Fuse vector search with Postgres full-text search. |
-| `use_reranker`, `rerank_model` | `n` · `y`, model name | Rerank retrieved passages (`RERANK_MODEL`). |
-| `max_upload_mb` | integer | Document upload limit. |
+| `litellm_base_url` | URL or blank | Your LiteLLM proxy (`LLM_API_BASE`); blank calls providers directly. `localhost` is rewritten to `host.docker.internal` for the containers. The API key is asked for after generation (or read from `LITELLM_API_KEY`), written only to the git-ignored `.envs/.local/.llm`, and never stored in the replay file. |
+| `default_chat_model`, `title_model` | model names | Proxy aliases (or LiteLLM names in direct mode): the chat model, and the cheap one for titles, summaries and question rewriting. |
+| `embedding_model`, `embedding_dimensions` | model name, integer | Must match. Over 2000 dimensions the column is `halfvec`. Change both later with `make reembed`. |
+| `detect_embedding_dimensions` | `y` · `n` | After generating, list the endpoint's models and measure the embedding size; a mismatch is fixed in the env files and the migration. Never fatal (5 s timeout). |
+| `use_hybrid_search` | `y` · `n` | Fuse vector search with Postgres full-text search (`RAG_HYBRID_SEARCH`). |
+| `use_reranker`, `rerank_model` | `n` · `y`, model name | Rerank retrieved passages through the proxy's `/v1/rerank` (`RERANK_MODEL`). |
+| `max_upload_mb` | integer | Document upload limit (`MAX_UPLOAD_MB`). |
 | `domain_name`, `author_*` | | Used for Traefik routes, Let's Encrypt and email defaults. |
 
 ### Code structures
 
-All three share `app/core/` (config, db, security, email, storage, Celery, rate limiting), `main.py`,
-`cli.py`, `worker.py`, Alembic and the test-suite. They differ only in how the business code is arranged:
+All three share `app/core/` (config, db, security, email, storage, Celery, rate limiting, and the
+LLM, chunking, extraction, SSE and vector-type modules), `main.py`, `cli.py`, `reembed.py`,
+`worker.py`, Alembic and the test-suite. They differ only in how the business code is arranged:
 
 ```
 layered                     flat                  domain_driven
 app/api/routes/*.py         app/routes.py         app/domains/auth/{models,schemas,repository,service,router,tasks}.py
-app/api/deps.py             app/deps.py           app/domains/users/...
+app/api/deps.py             app/deps.py           app/domains/{users,workspaces,documents,chat,llm}/...
 app/services/*.py           app/services.py
 app/repositories/*.py       app/repositories.py
 app/models/*.py             app/models.py
@@ -94,16 +98,23 @@ add a new layered file, add it to `MAPPING` in the script.
 
 ### Testing the template
 
-Generate a project and run its checks (stop other stacks that use the same ports first, or edit
-the generated `.env`):
+Generate a project for each structure and run its checks (stop other stacks that use the same
+ports first, or change the ports in the generated `.env`):
 
 ```bash
-cookiecutter --no-input . project_structure=domain_driven -o /tmp/gen
+cookiecutter --no-input . project_structure=domain_driven detect_embedding_dimensions=n -o /tmp/gen
 cd /tmp/gen/my_fastapi_project
 make dev && make test && make lint && make typecheck
+docker compose exec -T api alembic check
+(cd frontend && npm ci && npm run build)
 docker compose -f compose.prod.yml config -q && docker compose -f compose.prod.yml build
 make clean
 ```
+
+The test-suite mocks every LLM call. To click through the app, point `LLM_API_BASE` in
+`.envs/.local/.backend` at a real proxy or at any OpenAI-compatible fake server (it needs
+`/v1/models`, `/v1/embeddings`, `/v1/chat/completions` with streaming, and `/v1/rerank` if the
+reranker is on), then `docker compose up -d` and `make test-live`.
 
 ## Notes
 

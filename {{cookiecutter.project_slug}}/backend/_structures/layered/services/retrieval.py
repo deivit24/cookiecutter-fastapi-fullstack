@@ -32,7 +32,8 @@ REWRITE_INSTRUCTIONS = (
 )
 REWRITE_HISTORY_MESSAGES = 6  # the most recent turns are enough to resolve a reference
 REWRITE_SOURCE_CHARS = 1000  # per message
-REWRITE_MAX_TOKENS = 100
+# Room for a model that thinks anyway (see TITLE_MAX_TOKENS in tasks/chat.py).
+REWRITE_MAX_TOKENS = 1000
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ async def search_query(
             user_id=user_id,
             max_tokens=REWRITE_MAX_TOKENS,
             temperature=0,
+            reasoning=False,
         )
     except AppError as exc:
         logger.warning("Question rewrite failed, searching the question as is: %s", exc.detail)

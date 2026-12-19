@@ -1,8 +1,7 @@
 // Assistant replies as Markdown (GitHub flavour), sanitized, with clickable citations [n] and
 // highlighted code blocks.
-import type { ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
+import { useEffect, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { Citation } from "./api";
@@ -16,6 +15,39 @@ const SANITIZE_SCHEMA = { ...defaultSchema, clobberPrefix: "" };
 // Fenced blocks with a language (```python) are highlighted; others are left plain, because
 // guessing the language of every block is slow and often wrong.
 const HIGHLIGHT_OPTIONS = { detect: false, ignoreMissing: true };
+// A fenced code block, the only thing highlighting changes.
+const FENCE = /^ {0,3}(```|~~~)/m;
+
+// The highlighter (highlight.js and its languages) is a third of the chat's code, and most
+// replies have no code: it is loaded the first time a reply has a fenced block, once.
+type Highlighter = typeof import("rehype-highlight").default;
+let highlighter: Highlighter | undefined;
+let loading: Promise<Highlighter> | undefined;
+
+function loadHighlighter(): Promise<Highlighter> {
+  loading ??= import("rehype-highlight").then((module) => (highlighter = module.default));
+  loading.catch(() => (loading = undefined)); // a failed download is tried again next time
+  return loading;
+}
+
+// The highlighter, once `text` needs it and it has loaded. Until then the code is plain.
+function useHighlighter(text: string): Highlighter | undefined {
+  const wanted = FENCE.test(text);
+  // Functions in state go through updater callbacks, or React would call them.
+  const [loaded, setLoaded] = useState<Highlighter | undefined>(() => highlighter);
+  useEffect(() => {
+    if (!wanted || loaded) return;
+    let current = true;
+    loadHighlighter().then(
+      (plugin) => current && setLoaded(() => plugin),
+      () => {}, // stays plain
+    );
+    return () => {
+      current = false;
+    };
+  }, [wanted, loaded]);
+  return wanted ? loaded : undefined;
+}
 
 // The few mdast fields the citation plugin touches.
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };
@@ -66,6 +98,9 @@ export function Markdown(props: {
   onCite: (citation: Citation) => void;
 }) {
   const { text, citations, onCite } = props;
+  const highlight = useHighlighter(text);
+  const rehypePlugins: NonNullable<Options["rehypePlugins"]> = [[rehypeSanitize, SANITIZE_SCHEMA]];
+  if (highlight) rehypePlugins.push([highlight, HIGHLIGHT_OPTIONS]);
   const components: Components = {
     a({ href, children }) {
       const cited = href ? CITE_HREF.exec(href) : null;
@@ -96,7 +131,7 @@ export function Markdown(props: {
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkCitations]}
-        rehypePlugins={[[rehypeSanitize, SANITIZE_SCHEMA], [rehypeHighlight, HIGHLIGHT_OPTIONS]]}
+        rehypePlugins={rehypePlugins}
         components={components}
       >
         {text}

@@ -366,6 +366,7 @@ async def test_the_summary_replaces_the_messages_it_covers_on_their_branch(
 
     assert call["model"] == f"litellm_proxy/{settings.LLM_TITLE_MODEL}"
     assert call["max_tokens"] == 600
+    assert call["reasoning_effort"] == "none"
     transcript = call["messages"][-1]["content"]
     assert "user: old word" in transcript and "assistant: reply 1" in transcript
     assert "recent" not in transcript and "Previous summary" not in transcript
