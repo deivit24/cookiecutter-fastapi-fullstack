@@ -24,3 +24,17 @@ S3_PUBLIC_ENDPOINT_URL=http://localhost:9000
 S3_ACCESS_KEY=minio
 S3_SECRET_KEY=minio-local-password
 S3_BUCKET=media
+
+# LLM (LiteLLM). The API key is NOT here: it lives in the git-ignored .llm file next to this one.
+# Your LiteLLM proxy, as seen from inside the containers (localhost is rewritten to
+# host.docker.internal). Leave blank to call providers directly (keys in .llm).
+LLM_API_BASE={{ cookiecutter.litellm_base_url.strip().rstrip('/').replace('://localhost', '://host.docker.internal').replace('://127.0.0.1', '://host.docker.internal') }}
+LLM_CHAT_MODEL={{ cookiecutter.default_chat_model }}
+LLM_TITLE_MODEL={{ cookiecutter.title_model }}
+LLM_EMBEDDING_MODEL={{ cookiecutter.embedding_model }}
+EMBEDDING_DIMENSIONS={{ cookiecutter.embedding_dimensions }}
+# JSON list of models users may pick; [] = everything the proxy lists.
+LLM_ALLOWED_MODELS=[]
+MAX_UPLOAD_MB={{ cookiecutter.max_upload_mb }}
+RAG_HYBRID_SEARCH={{ 'true' if cookiecutter.use_hybrid_search == 'y' else 'false' }}
+RERANK_MODEL={{ cookiecutter.rerank_model if cookiecutter.use_reranker == 'y' else '' }}

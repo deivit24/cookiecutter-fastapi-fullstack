@@ -28,6 +28,7 @@ dev: ## Build & start everything (migrates + seeds automatically)
 {%- if cookiecutter.use_react_frontend == "y" %}
 	@echo "  Frontend     http://localhost:$(FRONTEND_PORT)"
 {%- endif %}
+	@echo "  LLM          {{ cookiecutter.litellm_base_url.strip().rstrip('/') or 'direct provider calls (no proxy)' }}"
 	@echo "  Mailpit      http://localhost:$(MAILPIT_PORT)"
 	@echo "  MinIO        http://localhost:$(MINIO_CONSOLE_PORT)   (minio / minio-local-password)"
 {%- if cookiecutter.use_flower == "y" %}

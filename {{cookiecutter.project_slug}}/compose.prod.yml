@@ -9,6 +9,7 @@ x-backend: &backend
   env_file:
     - .envs/.production/.backend
     - .envs/.production/.postgres
+    - .envs/.production/.llm
 
 x-backend-deps: &backend-deps
   postgres:

@@ -1,12 +1,28 @@
 """Typed application settings, read from environment variables."""
 
+import os
 from functools import cached_property
 from typing import Literal
 
-from pydantic import EmailStr, computed_field, model_validator
+from pydantic import EmailStr, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _INSECURE = "changethis"
+# Direct mode (no LLM_API_BASE) needs at least one of these for LiteLLM to reach a provider.
+# Extend it if you call another provider directly.
+_PROVIDER_CREDENTIALS = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "AZURE_API_KEY",
+    "MISTRAL_API_KEY",
+    "GROQ_API_KEY",
+    "COHERE_API_KEY",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_PROFILE",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "OLLAMA_API_BASE",
+)
 
 
 class Settings(BaseSettings):
@@ -61,6 +77,25 @@ class Settings(BaseSettings):
     S3_REGION: str = "us-east-1"
     S3_BUCKET: str = "media"
 
+    # LLM (LiteLLM). Every model call goes through app/core/llm.py.
+    LLM_API_BASE: str | None = None  # LiteLLM proxy URL; None = call providers directly
+    LLM_API_KEY: str | None = None  # proxy master or virtual key
+    LLM_CHAT_MODEL: str = "{{ cookiecutter.default_chat_model }}"
+    LLM_TITLE_MODEL: str = "{{ cookiecutter.title_model }}"
+    LLM_EMBEDDING_MODEL: str = "{{ cookiecutter.embedding_model }}"
+    EMBEDDING_DIMENSIONS: int = {{ cookiecutter.embedding_dimensions }}
+    LLM_ALLOWED_MODELS: list[str] = []  # empty = whatever the proxy's /v1/models returns
+    LLM_REQUEST_TIMEOUT: float = 120
+    LLM_MAX_RETRIES: int = 2
+    LLM_CONTEXT_WINDOW: int = 8192  # fallback when LiteLLM doesn't know the model
+    RAG_TOP_K: int = 8
+    RAG_MIN_SCORE: float = 0.0
+    RAG_HYBRID_SEARCH: bool = {{ "True" if cookiecutter.use_hybrid_search == "y" else "False" }}
+    RERANK_MODEL: str | None = None  # set to rerank retrieved chunks
+    CHUNK_TOKENS: int = 800
+    CHUNK_OVERLAP_TOKENS: int = 100
+    MAX_UPLOAD_MB: int = {{ cookiecutter.max_upload_mb }}
+
     @computed_field  # type: ignore[prop-decorator]
     @cached_property
     def DATABASE_URL(self) -> str:
@@ -69,12 +104,22 @@ class Settings(BaseSettings):
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 
+    @field_validator("LLM_API_BASE")
+    @classmethod
+    def _strip_trailing_slash(cls, value: str | None) -> str | None:
+        return value.rstrip("/") if value else None
+
     @model_validator(mode="after")
     def _refuse_insecure_production(self) -> "Settings":
         if self.ENVIRONMENT == "production":
             for name in ("SECRET_KEY", "POSTGRES_PASSWORD"):
                 if getattr(self, name) == _INSECURE:
                     raise ValueError(f"{name} must be changed in production")
+            if not self.LLM_API_BASE and not any(os.environ.get(k) for k in _PROVIDER_CREDENTIALS):
+                raise ValueError(
+                    "Set LLM_API_BASE (LiteLLM proxy) or a provider key such as OPENAI_API_KEY "
+                    "in production"
+                )
         return self
 
 

@@ -3,7 +3,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.core.db import SessionDep
@@ -13,6 +13,8 @@ from app.core.schemas import Message, Page
 from app.deps import CurrentUser, SuperUser
 from app.schemas import (
     EmailRequest,
+    LLMHealth,
+    ModelList,
     PasswordChange,
     PasswordResetConfirm,
     RefreshRequest,
@@ -23,7 +25,7 @@ from app.schemas import (
     UserRead,
     UserUpdateMe,
 )
-from app.services import AuthService, UserService
+from app.services import AuthService, LLMService, UserService
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -148,3 +150,32 @@ async def update_user(
     user_id: uuid.UUID, data: UserAdminUpdate, _: SuperUser, service: UserServiceDep
 ) -> UserRead:
     return UserRead.model_validate(await service.admin_update(user_id, data))
+
+
+llm_router = APIRouter(tags=["llm"])
+
+
+def get_llm_service() -> LLMService:
+    return LLMService()
+
+
+LLMServiceDep = Annotated[LLMService, Depends(get_llm_service)]
+
+
+@llm_router.get("/models", response_model=ModelList)
+async def list_models(_: CurrentUser, service: LLMServiceDep) -> ModelList:
+    """Models the chat model picker may offer."""
+    return await service.list_models()
+
+
+@llm_router.get(
+    "/health/llm",
+    response_model=LLMHealth,
+    responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": LLMHealth}},
+)
+async def llm_health(_: SuperUser, response: Response, service: LLMServiceDep) -> LLMHealth:
+    """One tiny completion and one embedding against the real endpoint. Useful after deploys."""
+    health = await service.health()
+    if health.status != "ok":
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return health
