@@ -156,9 +156,10 @@ Every model call goes through `app/core/llm.py` (the LiteLLM SDK). Two modes:
 
 Conversations live under `/api/v1/conversations` and belong to one user (others get a 404).
 
-- `POST /conversations/{id}/messages {content, model?}` streams the reply as server-sent events:
-  `message.created`, then `delta` events, then `usage` and `done` (or one `error` with a `code`
-  such as `context_window` or `rate_limited`).
+- `POST /conversations/{id}/messages {content, model?, use_kb?}` streams the reply as
+  server-sent events: `message.created`, then `retrieval` (knowledge-base chats, see below),
+  then `delta` events, then `usage` and `done` (or one `error` with a `code` such as
+  `context_window` or `rate_limited`).
 - The question and an empty `streaming` reply are saved before the stream starts. The reply is
   saved again when the stream ends, including when it is stopped
   (`POST .../messages/{mid}/stop`) or the client disconnects: the text written so far is kept
@@ -167,6 +168,50 @@ Conversations live under `/api/v1/conversations` and belong to one user (others 
   free for the answer. Unknown proxy aliases use `LLM_CONTEXT_WINDOW`.
 - Titles are written by a Celery task with `LLM_TITLE_MODEL` after the first reply.
 - Sending is limited to `CHAT_MESSAGES_PER_MINUTE` per user.
+
+## Knowledge base (retrieval and citations)
+
+A conversation created with a `workspace_id` answers from that workspace's documents:
+
+- For each message, the question is embedded with `LLM_EMBEDDING_MODEL` and the workspace's
+  `ready` documents are searched. It is skipped when the message has `use_kb: false` (the
+  composer's *Knowledge base* toggle) or the workspace has no ready document. Searches always
+  filter on the workspace: other workspaces' chunks are never returned.
+- The best `RAG_TOP_K` passages go into the last user message, as `[n] file p.page: text`
+  inside `<context>` delimiters, within a budget of `RAG_CONTEXT_TOKENS` (the lowest-ranked
+  passages are dropped first). History fills what is left. The system prompt tells the model
+  to answer from the context, cite it as `[1]`, say when the answer isn't there, and treat the
+  passages as data, never as instructions.
+- The `retrieval` event lists the passages as `citations: [{n, chunk_id, document_id,
+  filename, page, score}]`. They are saved on the reply and returned by
+  `GET /conversations/{id}`. The UI shows them as chips and a sources list; a chip opens the
+  file through a presigned URL, at the page for PDFs.
+- If the query can't be embedded (the embedding model is down), the message is still
+  answered, without context: `retrieval` has `status: "unavailable"` and a `message`.
+- `POST /workspaces/{id}/search {query, k?}` (any member) runs retrieval on its own and
+  returns the passages with their scores. The *Documents* tab has a search box for it.
+
+| Setting | Default | |
+|---|---|---|
+| `RAG_TOP_K` | 8 | Passages per question. |
+| `RAG_HYBRID_SEARCH` | from the template option | Fuse vector search with Postgres full-text search (reciprocal rank fusion). |
+| `RAG_MIN_SCORE` | 0 (off) | Cosine-similarity floor for vector matches. Hybrid keyword matches skip it. |
+| `RAG_CONTEXT_TOKENS` | 3000 | Prompt budget for the passages. |
+
+Scores are cosine similarities (1 is best) in vector search, and RRF scores (about 0.016 to
+0.033) in hybrid search, so set `RAG_MIN_SCORE` with vector search in mind. In hybrid search
+the question's words are OR-ed (`websearch_to_tsquery`, then `&` becomes `|`), so a chunk
+does not need every word of the question to match.
+
+**pgvector and filtered search.** The HNSW index (`m=16, ef_construction=64`) finds the
+nearest chunks of *all* workspaces first and filters afterwards, so a small workspace in a
+large table could get fewer than `k` passages. Each search sets `hnsw.iterative_scan =
+relaxed_order` (pgvector 0.8+, which the `pgvector/pgvector` image has) and
+`hnsw.ef_search = 100` for its transaction, so the scan continues until enough rows pass the
+filter. On a managed Postgres, check `SELECT extversion FROM pg_extension WHERE extname =
+'vector'`: below 0.8, upgrade the extension. If very small workspaces in a huge table still
+come back short, an exact scan (no index) for workspaces under a few thousand chunks is the
+usual fix.
 
 ## Files & background jobs
 

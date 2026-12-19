@@ -102,9 +102,14 @@ async def send_message(
 ) -> EventStreamResponse:
     """Send a message and stream the reply as server-sent events.
 
-    Events, in order: `message.created` {user_message_id, assistant_message_id}, any number
-    of `delta` {text}, then `usage` {prompt_tokens, completion_tokens, cost_usd} and `done`
+    Events, in order: `message.created` {user_message_id, assistant_message_id}; in a
+    workspace with ready documents and `use_kb`, `retrieval` {status: ok|unavailable,
+    citations: [{n, chunk_id, document_id, filename, page, score}], message?}; any number of
+    `delta` {text}, then `usage` {prompt_tokens, completion_tokens, cost_usd} and `done`
     {status: complete|cancelled}, or a single `error` {message, code}.
+
+    `unavailable` means the knowledge base could not be searched (usually the embedding model
+    is down): the reply is still written, without context.
     """
     stream = await service.start(user, conversation_id, data)
     return EventStreamResponse(stream.events(request.is_disconnected))

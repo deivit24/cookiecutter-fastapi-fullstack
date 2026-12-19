@@ -34,6 +34,16 @@ export type Conversation = {
 
 export type MessageStatus = "streaming" | "complete" | "error" | "cancelled";
 
+// A passage a reply was given from the knowledge base; the reply cites it as [n].
+export type Citation = {
+  n: number;
+  chunk_id: string;
+  document_id: string;
+  filename: string;
+  page: number | null;
+  score: number;
+};
+
 export type ChatMessage = {
   id: string;
   role: "system" | "user" | "assistant" | "tool";
@@ -45,7 +55,9 @@ export type ChatMessage = {
   cost_usd: number | null;
   latency_ms: number | null;
   error: string | null;
+  citations: Citation[] | null; // null: the knowledge base wasn't searched for this reply
   created_at: string;
+  notice?: string; // client only: why the knowledge base couldn't be searched (not saved)
 };
 
 export type ConversationDetail = Conversation & { messages: ChatMessage[] };
@@ -53,6 +65,10 @@ export type ConversationDetail = Conversation & { messages: ChatMessage[] };
 // The events of POST /conversations/{id}/messages, in order (see the backend route).
 export type ChatEvent =
   | { event: "message.created"; data: { user_message_id: string; assistant_message_id: string } }
+  | {
+      event: "retrieval";
+      data: { status: "ok" | "unavailable"; citations: Citation[]; message?: string };
+    }
   | { event: "delta"; data: { text: string } }
   | {
       event: "usage";
@@ -116,6 +132,18 @@ export type KbDocument = {
   created_at: string;
   updated_at: string;
   progress: { stage: string; done: number; total: number } | null;
+};
+
+// POST /workspaces/{id}/search: one retrieved passage, best first.
+export type SearchHit = {
+  chunk_id: string;
+  document_id: string;
+  filename: string;
+  page: number | null;
+  page_end: number | null;
+  headings: string[];
+  content: string;
+  score: number;
 };
 
 // POST /workspaces/{id}/documents: the row, and where the browser uploads the file itself.
@@ -297,4 +325,24 @@ export function uploadToStorage(
 function storageError(xml: string): string | null {
   const message = /<Message>([^<]*)<\/Message>/.exec(xml)?.[1];
   return message ? `Upload refused: ${message}` : null;
+}
+
+// Open a document in a new tab through its short-lived presigned URL, at `page` for PDFs.
+// The tab is opened before the request, so popup blockers see the click that caused it.
+export async function openDocument(documentId: string, page: number | null = null) {
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.opener = null; // the stored file must not reach back into this page
+  try {
+    const detail = await api<KbDocument & { download_url: string | null }>(
+      `/documents/${documentId}`,
+    );
+    if (!detail.download_url) throw new ApiError(409, "The file isn't uploaded yet");
+    const isPdf = detail.content_type === "application/pdf";
+    const url = isPdf && page ? `${detail.download_url}#page=${page}` : detail.download_url;
+    if (tab) tab.location.href = url;
+    else window.open(url, "_blank", "noopener");
+  } catch (e) {
+    tab?.close();
+    throw e;
+  }
 }

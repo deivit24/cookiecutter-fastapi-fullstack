@@ -36,6 +36,8 @@ from app.schemas import (
     PasswordChange,
     PasswordResetConfirm,
     RefreshRequest,
+    SearchHit,
+    SearchRequest,
     TokenPair,
     TokenRequest,
     UserAdminUpdate,
@@ -52,6 +54,7 @@ from app.services import (
     ConversationService,
     DocumentService,
     LLMService,
+    RetrievalService,
     UserService,
     WorkspaceService,
 )
@@ -338,7 +341,12 @@ def get_document_service(session: SessionDep) -> DocumentService:
     return DocumentService(session)
 
 
+def get_retrieval_service(session: SessionDep) -> RetrievalService:
+    return RetrievalService(session)
+
+
 DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
+RetrievalServiceDep = Annotated[RetrievalService, Depends(get_retrieval_service)]
 
 
 @documents_router.get("/workspaces/{workspace_id}/documents", response_model=list[DocumentRead])
@@ -433,6 +441,22 @@ async def delete_document(
     await service.delete(user, document_id)
 
 
+@documents_router.post(
+    "/workspaces/{workspace_id}/search",
+    response_model=list[SearchHit],
+    dependencies=[Depends(UserRateLimit("workspace-search", limit=60, window=60))],
+)
+async def search_workspace(
+    workspace_id: uuid.UUID, data: SearchRequest, user: CurrentUser, service: RetrievalServiceDep
+) -> list[SearchHit]:
+    """Retrieval only, best first: what a chat question would be given (for debugging).
+
+    Uses RAG_HYBRID_SEARCH and RAG_MIN_SCORE like the chat; `k` defaults to RAG_TOP_K.
+    A 503 means the embedding model could not be reached.
+    """
+    return await service.search(user, workspace_id, data)
+
+
 conversations_router = APIRouter(prefix="/conversations", tags=["conversations"])
 
 
@@ -517,9 +541,14 @@ async def send_message(
 ) -> EventStreamResponse:
     """Send a message and stream the reply as server-sent events.
 
-    Events, in order: `message.created` {user_message_id, assistant_message_id}, any number
-    of `delta` {text}, then `usage` {prompt_tokens, completion_tokens, cost_usd} and `done`
+    Events, in order: `message.created` {user_message_id, assistant_message_id}; in a
+    workspace with ready documents and `use_kb`, `retrieval` {status: ok|unavailable,
+    citations: [{n, chunk_id, document_id, filename, page, score}], message?}; any number of
+    `delta` {text}, then `usage` {prompt_tokens, completion_tokens, cost_usd} and `done`
     {status: complete|cancelled}, or a single `error` {message, code}.
+
+    `unavailable` means the knowledge base could not be searched (usually the embedding model
+    is down): the reply is still written, without context.
     """
     stream = await service.start(user, conversation_id, data)
     return EventStreamResponse(stream.events(request.is_disconnected))

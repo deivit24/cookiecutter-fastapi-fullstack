@@ -2,8 +2,10 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
-from sqlalchemy import DateTime, Index, Numeric, String, Text, text
+from sqlalchemy import Column, DateTime, Index, Numeric, String, Text, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field
 
 from app.core.models import Timestamps, UUIDPrimaryKey, utcnow
@@ -36,7 +38,7 @@ class Conversation(UUIDPrimaryKey, Timestamps, table=True):
     )
 
     user_id: uuid.UUID = Field(foreign_key="users.id", ondelete="CASCADE")
-    # None: a plain chat. Retrieval from the workspace's documents comes in phase 4.
+    # None: a plain chat. With a workspace, replies may draw on its documents.
     workspace_id: uuid.UUID | None = Field(
         default=None, foreign_key="workspaces.id", index=True, ondelete="SET NULL"
     )
@@ -70,6 +72,11 @@ class Message(UUIDPrimaryKey, table=True):
     cost_usd: Decimal | None = Field(default=None, sa_type=Numeric(12, 6))
     latency_ms: int | None = None
     error: str | None = Field(default=None, sa_type=Text)
+    # The passages a reply was given, numbered as cited in it: [{n, chunk_id, document_id,
+    # filename, page, score}]. None: no retrieval ran; []: it ran and found nothing.
+    citations: list[dict[str, Any]] | None = Field(
+        default=None, sa_column=Column(JSONB, nullable=True)
+    )
     created_at: datetime = Field(
         default_factory=utcnow, sa_type=DateTime(timezone=True), nullable=False
     )

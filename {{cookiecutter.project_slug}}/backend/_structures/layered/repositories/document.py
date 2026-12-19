@@ -135,6 +135,19 @@ class DocumentRepository:
         )
         return result.first() is not None
 
+    async def any_ready(self, workspace_id: uuid.UUID) -> bool:
+        """Whether the workspace has a document retrieval can search (uses the status index)."""
+        result = await self.session.exec(
+            select(Document.id)
+            .where(
+                Document.workspace_id == workspace_id,
+                Document.status == DocumentStatus.READY,
+                col(Document.deleted_at).is_(None),
+            )
+            .limit(1)
+        )
+        return result.first() is not None
+
     def add(self, document: Document) -> Document:
         self.session.add(document)
         return document

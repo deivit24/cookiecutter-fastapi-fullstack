@@ -31,9 +31,16 @@ from app.models.user import User
 from app.models.workspace import WorkspaceRole
 from app.repositories.message import MessageRepository
 from app.schemas.chat import MessageCreate
+from app.schemas.conversation import Citation
 from app.services.conversation import ConversationService
 from app.services.llm import check_model
 from app.services.prompt import Prompt, build_prompt, join_prompts
+from app.services.retrieval import (
+    RetrievedChunk,
+    has_ready_documents,
+    retrieve,
+    search_query,
+)
 from app.services.workspace import WorkspaceService
 from app.tasks.chat import generate_title
 
@@ -64,6 +71,21 @@ def error_code(exc: AppError) -> str:
     return next((code for kind, code in ERROR_CODES if isinstance(exc, kind)), "provider_error")
 
 
+def citations(context: tuple[RetrievedChunk, ...]) -> list[dict[str, Any]]:
+    """The passages of a prompt as saved on the reply and sent in the `retrieval` event."""
+    return [
+        Citation(
+            n=n,
+            chunk_id=chunk.chunk_id,
+            document_id=chunk.document_id,
+            filename=chunk.filename,
+            page=chunk.page,
+            score=round(chunk.score, 6),
+        ).model_dump(mode="json")
+        for n, chunk in enumerate(context, start=1)
+    ]
+
+
 class ChatService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -77,29 +99,33 @@ class ChatService:
 
         Everything that can fail cleanly (404, unknown model, too long) fails here, as a normal
         HTTP error, before any event is sent. The stream itself never uses this session.
+
+        The knowledge base is searched when the conversation has a workspace, `use_kb` is set
+        and the workspace has a ready document; the search itself runs in the stream.
         """
         conversation = await self.conversations.get(user, conversation_id)
         workspace_prompt = None
+        search_workspace_id = None
         if conversation.workspace_id:
             # Checked on every message: someone removed from the workspace loses access now.
             access = await WorkspaceService(self.session).require_role(
                 user, conversation.workspace_id, WorkspaceRole.VIEWER
             )
             workspace_prompt = access.workspace.system_prompt
+            if data.use_kb and await has_ready_documents(self.session, conversation.workspace_id):
+                search_workspace_id = conversation.workspace_id
         model = check_model(data.model) if data.model else conversation.model
-        recent = await self.messages.recent_history(conversation.id, HISTORY_LIMIT)
-        prompt = build_prompt(
+        system_prompt = join_prompts(workspace_prompt, conversation.system_prompt)
+        # Raises the 413 now if the question alone doesn't fit. Context and history only use
+        # what is left, so the prompt the stream builds later always fits.
+        build_prompt(
             question=data.content,
-            history=[{"role": m.role, "content": m.content} for m in reversed(recent)],
+            history=[],
             model=model,
-            system_prompt=join_prompts(workspace_prompt, conversation.system_prompt),
+            system_prompt=system_prompt,
+            context=[] if search_workspace_id else None,
         )
-        if prompt.dropped:
-            logger.info(
-                "Conversation %s: %s older messages left out of the prompt",
-                conversation.id,
-                prompt.dropped,
-            )
+        recent = await self.messages.recent_history(conversation.id, HISTORY_LIMIT)
         now = utcnow()
         question = self.messages.add(
             Message(
@@ -131,7 +157,10 @@ class ChatService:
             assistant_message_id=reply.id,
             user_id=str(user.id),
             model=model,
-            prompt=prompt,
+            question=data.content,
+            history=[{"role": m.role, "content": m.content} for m in reversed(recent)],
+            system_prompt=system_prompt,
+            search_workspace_id=search_workspace_id,
             params=params,
             needs_title=conversation.title is None,
         )
@@ -156,6 +185,8 @@ class _Reply:
     usage: llm.Usage | None = None
     error: str | None = None
     error_code: str | None = None
+    prompt_tokens: int = 0
+    citations: list[dict[str, Any]] | None = None  # None: no retrieval ran
     started: float = dataclasses.field(default_factory=time.perf_counter)
 
     @property
@@ -175,12 +206,16 @@ class ChatStream:
     assistant_message_id: uuid.UUID
     user_id: str
     model: str
-    prompt: Prompt
+    question: str
+    history: list[llm.ChatMessage]  # oldest first
+    system_prompt: str | None
+    search_workspace_id: uuid.UUID | None  # the knowledge base to search, if any
     params: dict[str, Any]
     needs_title: bool
 
     async def events(self, is_disconnected: DisconnectCheck) -> AsyncGenerator[str]:
-        """message.created, delta*, then usage + done, or error.
+        """message.created, retrieval (with a knowledge base), delta*, then usage + done, or
+        error.
 
         The reply is saved in `finally`, so a stop, a provider error, a disconnect (the stream
         is cancelled or closed) and a normal finish all leave the message in a final state.
@@ -194,7 +229,22 @@ class ChatStream:
         )
         reply = _Reply()
         try:
-            async with aclosing(self._generate(reply, is_disconnected)) as texts:
+            context: list[RetrievedChunk] | None = None
+            unavailable: str | None = None
+            if self.search_workspace_id is not None:
+                context, unavailable = await self._retrieve(self.search_workspace_id)
+            prompt = self._prompt(context, unavailable is not None)
+            reply.prompt_tokens = prompt.prompt_tokens
+            if self.search_workspace_id is not None:
+                if unavailable is None:
+                    reply.citations = citations(prompt.context)
+                    yield sse_event("retrieval", {"status": "ok", "citations": reply.citations})
+                else:
+                    yield sse_event(
+                        "retrieval",
+                        {"status": "unavailable", "citations": [], "message": unavailable},
+                    )
+            async with aclosing(self._generate(prompt, reply, is_disconnected)) as texts:
                 async for text in texts:
                     yield sse_event("delta", {"text": text})
         except AppError as exc:
@@ -218,11 +268,52 @@ class ChatStream:
         )
         yield sse_event("done", {"status": reply.status})
 
+    async def _retrieve(
+        self, workspace_id: uuid.UUID
+    ) -> tuple[list[RetrievedChunk] | None, str | None]:
+        """(passages, None), or (None, why) when the knowledge base can't be searched.
+
+        A failed search never fails the message: the reply is written without context, and
+        the `retrieval` event and the system prompt say so. The usual cause is the embedding
+        model being unreachable; a chat model that is down too fails at the next step anyway.
+        """
+        try:
+            async with SessionLocal() as session:
+                chunks = await retrieve(
+                    session, workspace_id, search_query(self.question), user_id=self.user_id
+                )
+        except AppError as exc:
+            logger.warning(
+                "Retrieval for message %s failed: %s", self.assistant_message_id, exc.detail
+            )
+            return None, f"The knowledge base could not be searched: {exc.detail}"
+        except Exception:
+            logger.exception("Retrieval for message %s failed", self.assistant_message_id)
+            return None, "The knowledge base could not be searched"
+        return chunks, None
+
+    def _prompt(self, context: list[RetrievedChunk] | None, unavailable: bool) -> Prompt:
+        prompt = build_prompt(
+            question=self.question,
+            history=self.history,
+            model=self.model,
+            system_prompt=self.system_prompt,
+            context=context,
+            context_unavailable=unavailable,
+        )
+        if prompt.dropped:
+            logger.info(
+                "Conversation %s: %s older messages left out of the prompt",
+                self.conversation_id,
+                prompt.dropped,
+            )
+        return prompt
+
     async def _generate(
-        self, reply: _Reply, is_disconnected: DisconnectCheck
+        self, prompt: Prompt, reply: _Reply, is_disconnected: DisconnectCheck
     ) -> AsyncGenerator[str]:
         chunks = llm.stream_chat(
-            self.prompt.messages, model=self.model, user_id=self.user_id, **self.params
+            prompt.messages, model=self.model, user_id=self.user_id, **self.params
         )
         async with aclosing(chunks):  # stopping early must close the provider's HTTP stream
             index = 0
@@ -252,7 +343,7 @@ class ChatStream:
             if content
             else 0
         )
-        prompt_tokens = self.prompt.prompt_tokens
+        prompt_tokens = reply.prompt_tokens
         cost = llm.token_cost(prompt_tokens, completion_tokens, model=self.model)
         return llm.Usage(prompt_tokens, completion_tokens, cost)
 
@@ -266,6 +357,7 @@ class ChatStream:
                     message.content = reply.content
                     message.status = reply.status
                     message.error = reply.error
+                    message.citations = reply.citations
                     message.prompt_tokens = usage.prompt_tokens
                     message.completion_tokens = usage.completion_tokens
                     message.cost_usd = (

@@ -1,12 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type DragEvent } from "react";
+import { useRef, useState, type DragEvent, type FormEvent } from "react";
 import {
   api,
   atLeast,
+  openDocument,
   sha256,
   uploadToStorage,
   type DocumentUpload,
   type KbDocument,
+  type SearchHit,
 } from "../api";
 import { keys } from "../queries";
 import { useCurrentWorkspace } from "./workspaces";
@@ -66,11 +68,7 @@ export function DocumentsTab() {
   const remove = (d: KbDocument) =>
     window.confirm(`Delete ${d.filename}?`) &&
     act(() => api(`/documents/${d.id}`, { method: "DELETE" }));
-  const download = (d: KbDocument) =>
-    act(async () => {
-      const detail = await api<KbDocument & { download_url: string | null }>(`/documents/${d.id}`);
-      if (detail.download_url) window.open(detail.download_url, "_blank", "noopener");
-    });
+  const download = (d: KbDocument) => act(() => openDocument(d.id));
 
   return (
     <div className="tab">
@@ -98,6 +96,7 @@ export function DocumentsTab() {
       {documents.data?.length === 0 && uploads.length === 0 && (
         <p className="muted">No documents yet.</p>
       )}
+      {documents.data?.some((d) => d.status === "ready") && <SearchBox workspaceId={workspace.id} />}
       {documents.data && documents.data.length > 0 && (
         <table>
           <thead>
@@ -142,6 +141,81 @@ export function DocumentsTab() {
     </div>
   );
 }
+
+// Retrieval on its own: what a chat question in this workspace would be given.
+function SearchBox({ workspaceId }: { workspaceId: string }) {
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function search(event: FormEvent) {
+    event.preventDefault();
+    if (!query.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setHits(
+        await api<SearchHit[]>(`/workspaces/${workspaceId}/search`, {
+          method: "POST",
+          json: { query: query.trim() },
+        }),
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const open = (hit: SearchHit) =>
+    openDocument(hit.document_id, hit.page).catch((e: Error) => setError(e.message));
+
+  return (
+    <div className="search">
+      <form className="row inline-form" onSubmit={search}>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Test a question against the documents"
+        />
+        <button type="submit" disabled={busy || !query.trim()}>
+          {busy ? "Searching…" : "Search"}
+        </button>
+        {hits !== null && (
+          <button type="button" className="link" onClick={() => setHits(null)}>
+            Clear
+          </button>
+        )}
+      </form>
+      {error && <p className="error">{error}</p>}
+      {hits?.length === 0 && <p className="muted">Nothing matched.</p>}
+      {hits && hits.length > 0 && (
+        <ol className="hits">
+          {hits.map((hit) => (
+            <li key={hit.chunk_id} className="hit">
+              <div className="row">
+                <button className="link" onClick={() => open(hit)}>
+                  {hit.filename}
+                  {hit.page ? ` p.${hit.page}${pageEnd(hit)}` : ""}
+                </button>
+                <span className="muted" title="Cosine similarity, or the fused rank score in hybrid search">
+                  {hit.score.toFixed(3)}
+                </span>
+              </div>
+              {hit.headings.length > 0 && <div className="muted">{hit.headings.join(" › ")}</div>}
+              <p>{hit.content}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+const pageEnd = (hit: SearchHit) =>
+  hit.page_end && hit.page_end !== hit.page ? `-${hit.page_end}` : "";
 
 // Direct upload: register the file, POST it to storage with the signed policy, then confirm.
 // Without crypto.subtle (plain http:// off localhost), it goes through the API instead.

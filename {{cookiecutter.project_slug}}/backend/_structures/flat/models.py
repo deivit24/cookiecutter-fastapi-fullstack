@@ -115,6 +115,10 @@ STORAGE_PREFIX = "documents/"
 VECTOR_INDEX_LIMIT = 2000
 USE_HALFVEC = settings.EMBEDDING_DIMENSIONS > VECTOR_INDEX_LIMIT
 EMBEDDING_OPS = "halfvec_cosine_ops" if USE_HALFVEC else "vector_cosine_ops"
+# The column type. Queries cast the query vector to it, so `<=>` matches the index's operator.
+EMBEDDING_TYPE = (
+    HALFVEC(settings.EMBEDDING_DIMENSIONS) if USE_HALFVEC else Vector(settings.EMBEDDING_DIMENSIONS)
+)
 
 
 class DocumentStatus(StrEnum):
@@ -201,12 +205,7 @@ class DocumentChunk(UUIDPrimaryKey, table=True):
     meta: dict[str, Any] = Field(
         default_factory=dict, sa_column=Column("metadata", JSONB, nullable=False)
     )
-    embedding: Any = Field(
-        sa_type=HALFVEC(settings.EMBEDDING_DIMENSIONS)
-        if USE_HALFVEC
-        else Vector(settings.EMBEDDING_DIMENSIONS),
-        nullable=False,
-    )
+    embedding: Any = Field(sa_type=EMBEDDING_TYPE, nullable=False)
     created_at: datetime = Field(
         default_factory=utcnow, sa_type=DateTime(timezone=True), nullable=False
     )
@@ -249,7 +248,7 @@ class Conversation(UUIDPrimaryKey, Timestamps, table=True):
     )
 
     user_id: uuid.UUID = Field(foreign_key="users.id", ondelete="CASCADE")
-    # None: a plain chat. Retrieval from the workspace's documents comes in phase 4.
+    # None: a plain chat. With a workspace, replies may draw on its documents.
     workspace_id: uuid.UUID | None = Field(
         default=None, foreign_key="workspaces.id", index=True, ondelete="SET NULL"
     )
@@ -283,6 +282,11 @@ class Message(UUIDPrimaryKey, table=True):
     cost_usd: Decimal | None = Field(default=None, sa_type=Numeric(12, 6))
     latency_ms: int | None = None
     error: str | None = Field(default=None, sa_type=Text)
+    # The passages a reply was given, numbered as cited in it: [{n, chunk_id, document_id,
+    # filename, page, score}]. None: no retrieval ran; []: it ran and found nothing.
+    citations: list[dict[str, Any]] | None = Field(
+        default=None, sa_column=Column(JSONB, nullable=True)
+    )
     created_at: datetime = Field(
         default_factory=utcnow, sa_type=DateTime(timezone=True), nullable=False
     )

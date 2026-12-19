@@ -68,3 +68,21 @@ class ChunkRead(BaseModel):
     content: str
     token_count: int
     metadata: dict[str, Any] = Field(validation_alias="meta")
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    k: int | None = Field(default=None, ge=1, le=50)  # None = RAG_TOP_K
+
+
+class SearchHit(BaseModel):
+    """A retrieved passage. `score` is the cosine similarity, or the RRF score when hybrid."""
+
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    filename: str
+    page: int | None
+    page_end: int | None
+    headings: list[str]
+    content: str
+    score: float

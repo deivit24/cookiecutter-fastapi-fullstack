@@ -1,1 +1,1 @@
-"""Documents: uploads, ingestion (extract, chunk, embed), cleanup."""
+"""Documents: uploads, ingestion (extract, chunk, embed), retrieval, cleanup."""

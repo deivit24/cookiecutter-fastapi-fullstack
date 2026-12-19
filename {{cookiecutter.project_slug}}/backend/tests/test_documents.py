@@ -1,9 +1,9 @@
 """Documents: uploads (direct and multipart), ingestion end to end, failures, cleanup jobs.
 
-Embeddings never reach LiteLLM: `embeddings` swaps `litellm.aembedding` for deterministic
-vectors. Celery runs eagerly in tests, but a task's `asyncio.run` can't nest in the test's
-event loop, so `.delay()` is recorded and the tasks are run in a thread with `apply()`, which
-(unlike a direct call) gives them a request, with its retry count.
+Embeddings never reach LiteLLM: `embeddings` (conftest.py) swaps `litellm.aembedding` for
+deterministic vectors. Celery runs eagerly in tests, but a task's `asyncio.run` can't nest in
+the test's event loop, so `.delay()` is recorded and the tasks are run in a thread with
+`apply()`, which (unlike a direct call) gives them a request, with its retry count.
 """
 
 import hashlib
@@ -32,25 +32,6 @@ from tests.test_workspaces import add_member
 pytestmark = pytest.mark.anyio
 
 NOTES = b"# Handbook\n\nWelcome to the team.\n\n## Holidays\n\nYou get 25 days a year.\n"
-
-
-def fake_vector(text_: str) -> list[float]:
-    """Same text, same vector: a hash projected to EMBEDDING_DIMENSIONS."""
-    digest = hashlib.sha256(text_.encode()).digest()
-    return [b / 255 for b in digest[: settings.EMBEDDING_DIMENSIONS]]
-
-
-@pytest.fixture
-def embeddings(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """Answer every embedding request; returns the batches of texts that were sent."""
-    calls: list[list[str]] = []
-
-    async def aembedding(*, input: list[str], **kwargs: Any) -> Any:
-        calls.append(list(input))
-        return SimpleNamespace(data=[{"embedding": fake_vector(t)} for t in input])
-
-    monkeypatch.setattr(llm.litellm, "aembedding", aembedding)
-    return calls
 
 
 @pytest.fixture(autouse=True)

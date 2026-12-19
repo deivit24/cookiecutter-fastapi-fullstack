@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import {
   api,
   ApiError,
+  openDocument,
   stream,
   type ChatEvent,
+  type Citation,
   type ChatMessage,
   type Conversation,
   type ConversationDetail,
@@ -12,6 +14,7 @@ import {
   type Workspace,
 } from "../api";
 import { Link, useNavigate } from "react-router";
+import { citationLabel, Markdown } from "../markdown";
 import { useWorkspaces } from "../queries";
 
 const TITLE_RETRY_MS = 3000; // titles are written by a background task after the first reply
@@ -23,6 +26,8 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
   const workspaces = useWorkspaces().data ?? [];
   // New chats: the workspace picked in the composer ("" = none). Existing ones: theirs.
   const [workspaceId, setWorkspaceId] = useState("");
+  // Search the workspace's documents for each message (sent as `use_kb`).
+  const [useKb, setUseKb] = useState(true);
   const [conversationWorkspace, setConversationWorkspace] = useState<string | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -128,7 +133,7 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
     let finished = false;
     try {
       const events = stream<ChatEvent>(`/conversations/${id}/messages`, {
-        json: { content, model },
+        json: { content, model, use_kb: useKb },
         signal: abort.signal,
       });
       for await (const { event, data } of events) {
@@ -138,6 +143,12 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
           patchMessage(oldUser, () => ({ id: userId }));
           patchMessage(oldAssistant, () => ({ id: assistantId }));
           setStreaming({ conversationId: id, assistantId, abort });
+        } else if (event === "retrieval") {
+          patchMessage(assistantId, () =>
+            data.status === "ok"
+              ? { citations: data.citations }
+              : { notice: data.message ?? "The knowledge base could not be searched" },
+          );
         } else if (event === "delta") {
           patchMessage(assistantId, (m) => ({ content: m.content + data.text }));
         } else if (event === "usage") {
@@ -189,6 +200,9 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
     );
   }
 
+  const cite = (citation: Citation) =>
+    openDocument(citation.document_id, citation.page).catch((e: Error) => setError(e.message));
+
   async function remove(conversation: Conversation) {
     if (!window.confirm(`Delete "${conversation.title ?? "New conversation"}"?`)) return;
     await api(`/conversations/${conversation.id}`, { method: "DELETE" }).catch((e: Error) =>
@@ -219,7 +233,7 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
         </nav>
       </aside>
       <section className="thread">
-        <Messages messages={messages} />
+        <Messages messages={messages} onCite={cite} />
         {error && <p className="error">{error}</p>}
         <Composer
           models={models?.models ?? []}
@@ -228,6 +242,8 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
           workspaces={workspaces}
           workspaceId={conversationId === null ? workspaceId : (conversationWorkspace ?? "")}
           onWorkspace={conversationId === null ? (id) => pickWorkspace(id) : null}
+          useKb={useKb}
+          onUseKb={setUseKb}
           streaming={streaming !== null}
           onSend={send}
           onStop={stop}
@@ -256,10 +272,12 @@ function draft(
     cost_usd: null,
     latency_ms: null,
     error: null,
+    citations: null,
   };
 }
 
-function Messages({ messages }: { messages: ChatMessage[] }) {
+function Messages(props: { messages: ChatMessage[]; onCite: (citation: Citation) => void }) {
+  const { messages, onCite } = props;
   const end = useRef<HTMLDivElement>(null);
   const last = messages.at(-1);
   // Braces matter: an effect may only return a cleanup function, and Chrome's scrollIntoView
@@ -275,15 +293,38 @@ function Messages({ messages }: { messages: ChatMessage[] }) {
     <div className="messages">
       {messages.map((m) => (
         <article key={m.id} className={`message ${m.role}`} title={usage(m)}>
+          {m.notice && <div className="note muted">{m.notice}. Answered without your documents.</div>}
           <div className="content">
-            {m.content || (m.status === "streaming" ? <span className="muted">…</span> : null)}
+            {m.role === "assistant" && m.content ? (
+              <Markdown text={m.content} citations={m.citations} onCite={onCite} />
+            ) : (
+              m.content || (m.status === "streaming" ? <span className="muted">…</span> : null)
+            )}
           </div>
+          {m.role === "assistant" && <Sources citations={m.citations} onCite={onCite} />}
           {m.status === "cancelled" && <div className="note muted">Stopped</div>}
           {m.status === "error" && <div className="note error">{m.error ?? "The reply failed"}</div>}
         </article>
       ))}
       <div ref={end} />
     </div>
+  );
+}
+
+// The passages the reply was given, numbered as it cites them.
+function Sources(props: { citations: Citation[] | null; onCite: (citation: Citation) => void }) {
+  const { citations, onCite } = props;
+  if (!citations || citations.length === 0) return null;
+  return (
+    <ol className="sources">
+      {citations.map((c) => (
+        <li key={c.n}>
+          <button type="button" className="link" onClick={() => onCite(c)}>
+            <span className="cite">{c.n}</span> {citationLabel(c)}
+          </button>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -301,13 +342,15 @@ type ComposerProps = {
   workspaceId: string;
   // Only a new chat picks its workspace; an existing one just shows it.
   onWorkspace: ((id: string) => void) | null;
+  useKb: boolean;
+  onUseKb: (on: boolean) => void;
   streaming: boolean;
   onSend: (content: string) => Promise<void>;
   onStop: () => void;
 };
 
 function Composer(props: ComposerProps) {
-  const { models, model, onModel, workspaces, workspaceId, onWorkspace } = props;
+  const { models, model, onModel, workspaces, workspaceId, onWorkspace, useKb, onUseKb } = props;
   const { streaming, onSend, onStop } = props;
   const [text, setText] = useState("");
 
@@ -348,6 +391,17 @@ function Composer(props: ComposerProps) {
             onChange={onWorkspace}
             disabled={streaming}
           />
+          {workspaceId && (
+            <label className="toggle" title="Search this workspace's documents for each message">
+              <input
+                type="checkbox"
+                checked={useKb}
+                onChange={(e) => onUseKb(e.target.checked)}
+                disabled={streaming}
+              />
+              Knowledge base
+            </label>
+          )}
         </div>
         {streaming ? (
           <button type="button" className="secondary" onClick={onStop}>
@@ -363,8 +417,8 @@ function Composer(props: ComposerProps) {
   );
 }
 
-// Which workspace a chat belongs to. Retrieval from its documents comes in a later phase:
-// for now the workspace's system prompt and default model apply.
+// Which workspace a chat belongs to: its system prompt and default model apply, and its
+// documents are searched for each message while the knowledge-base toggle is on.
 function WorkspacePicker(props: {
   workspaces: Workspace[];
   value: string;

@@ -49,6 +49,8 @@ MAPPING: dict[str, tuple[str, str]] = {
     "services/auth.py": ("domains/auth/service.py", "services.py"),
     "services/user.py": ("domains/users/service.py", "services.py"),
     "services/document.py": ("domains/documents/service.py", "services.py"),
+    # Under documents, not chat: the search endpoint uses it too, and it only needs chunks.
+    "services/retrieval.py": ("domains/documents/retrieval.py", "services.py"),
     "services/prompt.py": ("domains/chat/prompt.py", "services.py"),
     "services/conversation.py": ("domains/chat/service.py", "services.py"),
     "services/chat.py": ("domains/chat/service.py", "services.py"),
@@ -81,7 +83,8 @@ DDD_PACKAGES = {
     "password reset.",
     "domains/llm/__init__.py": "LLM: model catalogue and endpoint health (calls: app.core.llm).",
     "domains/workspaces/__init__.py": "Workspaces: members, roles, invites, `require_role`.",
-    "domains/documents/__init__.py": "Documents: uploads, ingestion (extract, chunk, embed), cleanup.",
+    "domains/documents/__init__.py": "Documents: uploads, ingestion (extract, chunk, embed), "
+    "retrieval, cleanup.",
     "domains/chat/__init__.py": "Chat: conversations, messages, streamed replies (SSE) and titles.",
 }
 

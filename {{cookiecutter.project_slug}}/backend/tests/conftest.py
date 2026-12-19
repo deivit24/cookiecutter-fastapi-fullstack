@@ -25,8 +25,11 @@ os.environ["RERANK_MODEL"] = ""
 if not os.environ.get("POSTGRES_DB", "").endswith("_test"):
     os.environ["POSTGRES_DB"] = os.environ.get("POSTGRES_DB", "app") + "_test"
 
+import hashlib
 import re
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
 
 import asyncpg
 import pytest
@@ -101,6 +104,25 @@ def unmocked_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("acompletion", "aembedding"):
         monkeypatch.setattr(llm.litellm, name, refuse)
     monkeypatch.setattr(llm, "_fetch_proxy_models", refuse)
+
+
+def fake_vector(text_: str) -> list[float]:
+    """Same text, same vector: a hash projected to EMBEDDING_DIMENSIONS."""
+    digest = hashlib.sha256(text_.encode()).digest()
+    return [b / 255 for b in digest[: settings.EMBEDDING_DIMENSIONS]]
+
+
+@pytest.fixture
+def embeddings(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Answer every embedding request; returns the batches of texts that were sent."""
+    calls: list[list[str]] = []
+
+    async def aembedding(*, input: list[str], **kwargs: Any) -> Any:
+        calls.append(list(input))
+        return SimpleNamespace(data=[{"embedding": fake_vector(t)} for t in input])
+
+    monkeypatch.setattr(llm.litellm, "aembedding", aembedding)
+    return calls
 
 
 @pytest.fixture
