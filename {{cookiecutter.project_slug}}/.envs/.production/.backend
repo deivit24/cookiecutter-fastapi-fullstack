@@ -1,0 +1,44 @@
+# Production settings. NEVER commit this file (it is git-ignored).
+ENVIRONMENT=production
+SECRET_KEY=__SECRET__
+WEB_CONCURRENCY=4
+FRONTEND_URL=https://{{ cookiecutter.domain_name }}
+BACKEND_CORS_ORIGINS=["https://{{ cookiecutter.domain_name }}"]
+
+REDIS_URL=redis://redis:6379/0
+CELERY_BROKER_URL=redis://redis:6379/1
+CELERY_RESULT_BACKEND=redis://redis:6379/2
+
+# Your transactional email provider (SES, Postmark, Mailgun, SendGrid...).
+EMAIL_BACKEND=smtp
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_STARTTLS=true
+SMTP_USER=
+SMTP_PASSWORD=
+EMAILS_FROM=noreply@{{ cookiecutter.domain_name }}
+
+# AWS S3: leave S3_ENDPOINT_URL empty. For another S3-compatible store, set it.
+S3_ENDPOINT_URL=
+S3_ACCESS_KEY=
+S3_SECRET_KEY=
+S3_REGION=us-east-1
+S3_BUCKET={{ cookiecutter.project_slug.replace('_', '-') }}-media
+
+# LLM (LiteLLM). The API key is NOT here: it lives in the git-ignored .llm file next to this one.
+# Your LiteLLM proxy. Leave blank to call providers directly (keys in .llm).
+LLM_API_BASE={{ cookiecutter.litellm_base_url.strip().rstrip('/') }}
+LLM_CHAT_MODEL={{ cookiecutter.default_chat_model }}
+LLM_TITLE_MODEL={{ cookiecutter.title_model }}
+LLM_EMBEDDING_MODEL={{ cookiecutter.embedding_model }}
+EMBEDDING_DIMENSIONS={{ cookiecutter.embedding_dimensions }}
+# JSON list of models users may pick; [] = everything the proxy lists.
+LLM_ALLOWED_MODELS=[]
+MAX_UPLOAD_MB={{ cookiecutter.max_upload_mb }}
+RAG_HYBRID_SEARCH={{ 'true' if cookiecutter.use_hybrid_search == 'y' else 'false' }}
+RERANK_MODEL={{ cookiecutter.rerank_model if cookiecutter.use_reranker == 'y' else '' }}
+{%- if cookiecutter.use_flower == "y" %}
+
+# Flower dashboard login (https://flower.{{ cookiecutter.domain_name }})
+FLOWER_BASIC_AUTH=admin:__SECRET__
+{%- endif %}
