@@ -3,12 +3,15 @@
 python -m app.cli create-superuser --username admin --password secret [--email a@b.c]
 python -m app.cli seed
 python -m app.cli ensure-bucket
+python -m app.cli reembed [--prepare] --model text-embedding-3-large --dimensions 1536
+python -m app.cli reindex --workspace <id>
 """
 
 import argparse
 import asyncio
 import sys
 import time
+import uuid
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -44,6 +47,36 @@ def _ensure_bucket(attempts: int = 30) -> None:
             time.sleep(1)
 
 
+def _reembed(model: str, dimensions: int, prepare: bool) -> None:
+    # Imported here: it loads LiteLLM, which the other commands don't need.
+    from app import reembed
+
+    try:
+        if prepare:
+            path = asyncio.run(reembed.prepare(model, dimensions))
+            if path is None:
+                print(f"The embedding column already has {dimensions} dimensions.")
+            else:
+                print(f"Wrote {path.relative_to(reembed.BACKEND_DIR)}. Review and commit it.")
+            return
+        task_id = asyncio.run(reembed.start(model, dimensions))
+    except (reembed.ReembedError, ValueError) as exc:
+        sys.exit(str(exc))
+    print(f"Re-embedding every stale document with {model} (task {task_id}).")
+    print("Documents leave search while they are queued and come back as they finish.")
+
+
+def _reindex(workspace_id: str) -> None:
+    from app import reembed
+
+    try:
+        parsed = uuid.UUID(workspace_id)
+    except ValueError:
+        sys.exit(f"Not a workspace id: {workspace_id}")
+    task_id = reembed.reindex(parsed)
+    print(f"Reindexing the ready and failed documents of workspace {parsed} (task {task_id}).")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -55,6 +88,18 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("seed", help="Insert demo data (local environment only)")
     sub.add_parser("ensure-bucket", help="Create the S3 bucket if it is missing")
+
+    re_ = sub.add_parser("reembed", help="Switch the embedding model and re-embed every document")
+    re_.add_argument("--model", required=True, help="the new LLM_EMBEDDING_MODEL")
+    re_.add_argument("--dimensions", type=int, required=True, help="its vector size")
+    re_.add_argument(
+        "--prepare",
+        action="store_true",
+        help="only write the migration that resizes the vector column, if the size changes",
+    )
+
+    ri = sub.add_parser("reindex", help="Chunk and embed a workspace's documents again")
+    ri.add_argument("--workspace", required=True, help="the workspace id")
 
     args = parser.parse_args(argv)
     if args.command == "create-superuser":
@@ -68,6 +113,10 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(_seed())
     elif args.command == "ensure-bucket":
         _ensure_bucket()
+    elif args.command == "reembed":
+        _reembed(args.model, args.dimensions, args.prepare)
+    elif args.command == "reindex":
+        _reindex(args.workspace)
 
 
 if __name__ == "__main__":

@@ -3,24 +3,20 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import BigInteger, Column, Computed, DateTime, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlmodel import Field
 
 from app.core.config import settings
 from app.core.models import Timestamps, UUIDPrimaryKey, utcnow
+from app.core.vectors import embedding_ops, embedding_type
 
 STORAGE_PREFIX = "documents/"
 
-# pgvector indexes `vector` up to 2000 dimensions; past that, half precision up to 4000.
-VECTOR_INDEX_LIMIT = 2000
-USE_HALFVEC = settings.EMBEDDING_DIMENSIONS > VECTOR_INDEX_LIMIT
-EMBEDDING_OPS = "halfvec_cosine_ops" if USE_HALFVEC else "vector_cosine_ops"
-# The column type. Queries cast the query vector to it, so `<=>` matches the index's operator.
-EMBEDDING_TYPE = (
-    HALFVEC(settings.EMBEDDING_DIMENSIONS) if USE_HALFVEC else Vector(settings.EMBEDDING_DIMENSIONS)
-)
+# The column type, and the index's operator class for it. Queries cast the query vector to the
+# same type, so `<=>` matches the index (see app/core/vectors.py for `halfvec` past 2000).
+EMBEDDING_TYPE = embedding_type(settings.EMBEDDING_DIMENSIONS)
+EMBEDDING_OPS = embedding_ops(settings.EMBEDDING_DIMENSIONS)
 
 
 class DocumentStatus(StrEnum):

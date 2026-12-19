@@ -1,14 +1,23 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, Route, Routes, useMatch, useNavigate } from "react-router";
 import { isLoggedIn, logout, onAuthChange } from "./api";
 import { ForgotPassword, Login, Register, ResetPassword, VerifyEmail } from "./pages/auth";
-import { Chat } from "./pages/chat";
-import { DocumentsTab } from "./pages/documents";
 import { Home } from "./pages/home";
-import { AcceptInvite } from "./pages/invite";
-import { MembersTab, SettingsTab, WorkspaceLayout, WorkspaceList } from "./pages/workspaces";
 import { useMe } from "./queries";
+
+// Route-level code splitting: the welcome and sign-in pages come with the first download; the
+// chat (Markdown rendering) and the workspace pages are fetched the first time they are opened.
+const Chat = lazy(() => import("./pages/chat").then((m) => ({ default: m.Chat })));
+const DocumentsTab = lazy(() => import("./pages/documents").then((m) => ({ default: m.DocumentsTab })));
+const AcceptInvite = lazy(() => import("./pages/invite").then((m) => ({ default: m.AcceptInvite })));
+const workspaces = () => import("./pages/workspaces");
+const WorkspaceList = lazy(() => workspaces().then((m) => ({ default: m.WorkspaceList })));
+const WorkspaceLayout = lazy(() => workspaces().then((m) => ({ default: m.WorkspaceLayout })));
+const MembersTab = lazy(() => workspaces().then((m) => ({ default: m.MembersTab })));
+const SettingsTab = lazy(() => workspaces().then((m) => ({ default: m.SettingsTab })));
+
+const loading = <p className="muted page-loading">Loading…</p>;
 
 export function App() {
   const loggedIn = useLoggedIn();
@@ -50,29 +59,31 @@ export function App() {
           )}
         </nav>
       </header>
-      <Routes>
-        {/* One layout for "/" (a new chat) and "/c/:id", so the first message's redirect to
-            /c/<id> keeps the same Chat (and its open stream) mounted. */}
-        <Route element={signedIn(<ChatRoute />)}>
-          <Route index element={null} />
-          <Route path="c/:id" element={null} />
-        </Route>
-        <Route element={<Page />}>
-          <Route path="/w" element={signedIn(<WorkspaceList />)} />
-          <Route path="/w/:id" element={signedIn(<WorkspaceLayout />)}>
-            <Route index element={<DocumentsTab />} />
-            <Route path="members" element={<MembersTab />} />
-            <Route path="settings" element={<SettingsTab />} />
+      <Suspense fallback={loading}>
+        <Routes>
+          {/* One layout for "/" (a new chat) and "/c/:id", so the first message's redirect to
+              /c/<id> keeps the same Chat (and its open stream) mounted. */}
+          <Route element={signedIn(<ChatRoute />)}>
+            <Route index element={null} />
+            <Route path="c/:id" element={null} />
           </Route>
-          <Route path="/invite" element={<AcceptInvite />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/verify-email" element={<VerifyEmail />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
-          <Route path="*" element={<h1>Page not found</h1>} />
-        </Route>
-      </Routes>
+          <Route element={<Page />}>
+            <Route path="/w" element={signedIn(<WorkspaceList />)} />
+            <Route path="/w/:id" element={signedIn(<WorkspaceLayout />)}>
+              <Route index element={<DocumentsTab />} />
+              <Route path="members" element={<MembersTab />} />
+              <Route path="settings" element={<SettingsTab />} />
+            </Route>
+            <Route path="/invite" element={<AcceptInvite />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route path="/verify-email" element={<VerifyEmail />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="*" element={<h1>Page not found</h1>} />
+          </Route>
+        </Routes>
+      </Suspense>
     </>
   );
 }
@@ -89,7 +100,10 @@ function ChatRoute() {
 function Page() {
   return (
     <main>
-      <Outlet />
+      {/* Its own boundary: while a lazy page loads, the top bar stays and only this changes. */}
+      <Suspense fallback={loading}>
+        <Outlet />
+      </Suspense>
     </main>
   );
 }

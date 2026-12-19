@@ -43,7 +43,10 @@ Run `make` to list them all.
 | `make makemigrations m="add phone"` | Autogenerate a migration after changing models. |
 | `make migrate` | Apply migrations. |
 | `make seed` | Re-run the (idempotent) demo seed. |
-| `make test args="-k auth"` | Run the test-suite inside Docker. |
+| `make test args="-k auth"` | Run the test-suite inside Docker. No test reaches a real LLM. |
+| `make test-live` | Smoke-test the real LLM at `LLM_API_BASE`: one tiny call of each kind (skipped when it isn't set). |
+| `make reindex ws=<workspace id>` | Chunk and embed a workspace's ready and failed documents again. |
+| `make reembed model=… dims=…` | Switch the embedding model and re-embed every document (see [Connecting LiteLLM](#connecting-litellm)). |
 | `make lint` / `make format` / `make typecheck` | Ruff and mypy. |
 | `make lock` | Re-lock Python deps after editing `backend/pyproject.toml`. |
 
@@ -57,13 +60,15 @@ Code is grouped by **technical layer**. Each layer only imports from the layers 
 backend/app/
 ├── api/
 │   ├── deps.py            # current user / superuser dependencies
-│   └── routes/            # auth.py, users.py, llm.py, conversations.py
+│   └── routes/            # auth, users, llm, conversations, workspaces, documents
 ├── services/              # business rules + transactions
 ├── repositories/          # all SQL queries live here
 ├── models/                # SQLModel tables
 ├── schemas/               # request/response bodies
 ├── tasks/                 # Celery tasks
-├── core/                  # config, db, security, email, storage, rate limiting, llm, sse (shared)
+├── core/                  # shared: config, db, security, email, storage, rate limiting,
+│                          #   llm (the only LiteLLM import), sse, chunking, extraction, vectors
+├── reembed.py             # `python -m app.cli reembed` (switching the embedding model)
 ├── seed.py                # demo data
 └── wiring.py              # registers routers; used by main.py, cli.py, worker.py, alembic
 ```
@@ -79,7 +84,9 @@ backend/app/
 ├── models.py              # SQLModel tables
 ├── schemas.py             # request/response bodies
 ├── tasks.py               # Celery tasks
-├── core/                  # config, db, security, email, storage, rate limiting (shared)
+├── core/                  # shared: config, db, security, email, storage, rate limiting,
+│                          #   llm (the only LiteLLM import), sse, chunking, extraction, vectors
+├── reembed.py             # `python -m app.cli reembed` (switching the embedding model)
 ├── seed.py                # demo data
 └── wiring.py              # registers routers; used by main.py, cli.py, worker.py, alembic
 ```
@@ -90,8 +97,10 @@ Code is grouped by **business domain**. Each domain owns its whole vertical slic
 backend/app/
 ├── domains/
 │   ├── auth/              # registration, verification, tokens, password reset
-│   ├── chat/              # conversations, messages, streamed replies (+ prompt.py)
+│   ├── chat/              # conversations, messages, streamed replies (+ prompt.py, export.py)
+│   ├── documents/         # uploads, ingestion, chunks, search (+ retrieval.py)
 │   ├── llm/               # model list, LLM health check
+│   ├── workspaces/        # workspaces, members, invites
 │   └── users/             # profiles, admin user management
 │       ├── models.py      # SQLModel tables
 │       ├── schemas.py     # request/response bodies
@@ -99,7 +108,9 @@ backend/app/
 │       ├── service.py     # business rules + transactions
 │       ├── router.py      # HTTP routes
 │       └── tasks.py       # Celery tasks
-├── core/                  # config, db, security, email, storage, rate limiting (shared)
+├── core/                  # shared: config, db, security, email, storage, rate limiting,
+│                          #   llm (the only LiteLLM import), sse, chunking, extraction, vectors
+├── reembed.py             # `python -m app.cli reembed` (switching the embedding model)
 ├── seed.py                # demo data
 └── wiring.py              # registers routers; used by main.py, cli.py, worker.py, alembic
 ```
@@ -138,19 +149,111 @@ Email links point at `FRONTEND_URL` (`/verify-email?token=…`, `/reset-password
 
 ## Connecting LiteLLM
 
-Every model call goes through `app/core/llm.py` (the LiteLLM SDK). Two modes:
+Every model call goes through `app/core/llm.py`, a thin wrapper around the LiteLLM SDK. No
+other module imports `litellm`, which keeps mocking simple and the SDK replaceable.
 
-| Mode | Set | Model names |
+### Proxy mode or direct mode
+
+| | **Proxy** (recommended) | **Direct** |
 |---|---|---|
-| **Proxy** (recommended) | `LLM_API_BASE` in `.envs/.local/.backend`, `LLM_API_KEY` in `.envs/.local/.llm` | The aliases from your proxy's `config.yaml` |
-| **Direct** | `LLM_API_BASE` blank, provider keys (`OPENAI_API_KEY`...) in `.envs/.local/.llm` | LiteLLM names, e.g. `anthropic/claude-sonnet-4-5` |
+| What it is | Your [LiteLLM proxy](https://docs.litellm.ai/docs/simple_proxy) holds the provider keys and routes each model alias | The SDK inside this app calls each provider itself |
+| Set | `LLM_API_BASE` in `.envs/.local/.backend`, `LLM_API_KEY` (master or virtual key) in `.envs/.local/.llm` | `LLM_API_BASE` blank, provider keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`...) in `.envs/.local/.llm` |
+| Model names | The `model_name` aliases of the proxy's `config.yaml` | LiteLLM names: `openai/gpt-4o-mini`, `anthropic/claude-sonnet-4-5`, `ollama/llama3.1`... |
+| `GET /api/v1/models` | The proxy's `/v1/models` | `LLM_ALLOWED_MODELS`, else the default model |
+| Spend per user, budgets, fallbacks, rate limits | In the proxy (the app sends `user=<user id>`) | Not available |
+| Cost per reply | The proxy's `x-litellm-response-cost` | LiteLLM's price list (unknown models: none) |
 
-- `.envs/.local/.llm` and `.envs/.production/.llm` are git-ignored; `.envs/.local/.llm.example` shows the format.
+In proxy mode the SDK is called with the `litellm_proxy/` prefix, so every request is an
+OpenAI-shaped call to `LLM_API_BASE`, whatever the provider behind the alias. A blank
+`LLM_API_KEY` is sent as `no-key`, which an open proxy accepts.
+
+- `.envs/.local/.llm` and `.envs/.production/.llm` are git-ignored; `.envs/.local/.llm.example`
+  shows the format. The `.llm` file is read after `.backend`, so it can also override it.
 - A proxy on your machine is reached from the containers as `host.docker.internal`.
-- `GET /api/v1/models` lists the chat models (filter with `LLM_ALLOWED_MODELS`).
-  `GET /api/v1/health/llm` (superuser) makes one tiny completion and one embedding: run it after deploys.
-- `EMBEDDING_DIMENSIONS` must match `LLM_EMBEDDING_MODEL`; `/health/llm` reports a mismatch.
+- `GET /api/v1/health/llm` (superuser) makes one tiny completion and one embedding, and
+  reports a wrong `EMBEDDING_DIMENSIONS`: run it after deploys. `make test-live` does a few more
+  calls from the command line (chat, a streamed reply with usage, the title model, embeddings,
+  and the reranker when `RERANK_MODEL` is set).
 - Routing, fallbacks, budgets and per-key limits belong in the proxy config, not in this app.
+
+### An example proxy `config.yaml`
+
+The `model_name` values are what this app sends: `LLM_CHAT_MODEL`, `LLM_TITLE_MODEL`,
+`LLM_EMBEDDING_MODEL`, `RERANK_MODEL`, and anything users may pick in the model menu. This
+project was generated for `{{ cookiecutter.default_chat_model }}` (chat) and `{{ cookiecutter.embedding_model }}` (embeddings):
+name your aliases to match, or change those settings.
+
+```yaml
+model_list:
+  - model_name: gpt-4o-mini               # LLM_CHAT_MODEL
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: claude-sonnet             # another choice in the model menu
+    litellm_params:
+      model: anthropic/claude-sonnet-4-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: text-embedding-3-small    # LLM_EMBEDDING_MODEL
+    litellm_params:
+      model: openai/text-embedding-3-small
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      mode: embedding
+  - model_name: rerank                    # RERANK_MODEL (optional)
+    litellm_params:
+      model: cohere/rerank-v3.5
+      api_key: os.environ/COHERE_API_KEY
+  - model_name: local-llama               # a model served by Ollama
+    litellm_params:
+      model: ollama_chat/llama3.1
+      api_base: http://ollama:11434
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY  # LLM_API_KEY here (or a virtual key per app)
+```
+
+To keep the embedding model out of the chat menu, set `LLM_ALLOWED_MODELS` (a JSON list) or
+rely on the default filter, which drops `LLM_EMBEDDING_MODEL` and `RERANK_MODEL`.
+
+### Changing the embedding model
+
+The vector column has a fixed size (`EMBEDDING_DIMENSIONS`: {{ cookiecutter.embedding_dimensions }} when the project was
+generated), and vectors from two models can't be compared, so a new embedding model means embedding every document again. Each
+document records the model and size it was embedded with, which is how the stale ones are
+found. Locally, one command does it:
+
+```bash
+make reembed model=text-embedding-3-large dims=1536
+```
+
+1. `python -m app.cli reembed --prepare` writes a migration in `backend/alembic/versions/` if
+   the size changes. It deletes the old chunks (vectors can't be resized) and changes the
+   column and its HNSW index. Nothing is written when only the model changes.
+2. `LLM_EMBEDDING_MODEL` and `EMBEDDING_DIMENSIONS` are set in `.envs/.local/.backend`, and
+   `docker compose up` recreates the containers with them. `prestart` applies the migration.
+3. `python -m app.cli reembed` checks that the settings, the column and the model agree (it
+   embeds one word and compares the size), then queues `documents.reembed_stale`. That task
+   queues one `documents.reembed_workspace` per workspace, which puts each stale document back
+   through ingestion (reusing its extracted text) on `worker-ingest`.
+
+While a document waits, it is out of search, so old vectors are never compared with new
+ones. Chats in its workspace are answered with what is ready. Watch `make logs s=worker-ingest`.
+
+**In production:** run `make reembed` locally first and commit the migration it wrote. Set the
+same two values in `.envs/.production/.backend`, deploy (`make prod-up` applies the migration),
+then run:
+
+```bash
+docker compose -f compose.prod.yml exec api python -m app.cli reembed --model text-embedding-3-large --dimensions 1536
+```
+
+**Sizes:** pgvector indexes `vector` up to 2000 dimensions and `halfvec` (half precision) up
+to 4000. Above 2000 the migration uses `halfvec`; above 4000 `reembed` refuses. Many models
+can return fewer dimensions: for `text-embedding-3-large`, add `dimensions: 1536` to its
+`litellm_params` in the proxy config and use `dims=1536`.
+
+`make reindex ws=<workspace id>` is the smaller tool: it reprocesses one workspace's ready
+documents (from their stored text) and failed ones (parsed again), with the current model.
 
 ## Chat
 
@@ -166,7 +269,12 @@ Conversations live under `/api/v1/conversations` and belong to one user (others 
   as `cancelled`.
 - History is fitted into the model's context window, newest first, keeping `LLM_RESPONSE_TOKENS`
   free for the answer. Unknown proxy aliases use `LLM_CONTEXT_WINDOW`.
-- Titles are written by a Celery task with `LLM_TITLE_MODEL` after the first reply.
+- Titles (at most 4 words) are written by a Celery task with `LLM_TITLE_MODEL` after the
+  first reply.
+- Titles, summaries and question rewrites ask the model not to think first
+  (`reasoning_effort="none"`): thinking counts against their small token limits, and a
+  reasoning model could spend all of it and answer nothing. A model or proxy that rejects the
+  parameter is asked again without it, and from then on (per process) never with it.
 - Sending is limited to `CHAT_MESSAGES_PER_MINUTE` per user (regenerating counts too).
 
 **Branches.** Messages form a tree through `parent_id`. A message follows the newest message
@@ -268,6 +376,15 @@ usual fix.
 `make test` runs pytest inside the API container, against a separate `<db>_test` database.
 Celery runs tasks inline during tests and emails are captured in memory, so you can assert on them.
 
+**No test reaches a real LLM.** `tests/conftest.py` points `LLM_API_BASE` at an unreachable
+host, and an autouse fixture fails any LiteLLM call a test didn't patch. Tests patch
+`app.core.llm.litellm`: embeddings are a hash of the text (`fake_vector`), so the same text
+always finds the same chunk, and replies are fake stream chunks.
+
+`make test-live` runs `tests_live/` instead: a handful of tiny real calls through
+`app/core/llm.py` with the app's own settings. It is skipped when `LLM_API_BASE` is blank, and
+it is outside `testpaths`, so `make test` and CI never run it.
+
 {% if cookiecutter.ci_tool == "github" -%}
 ## Continuous integration
 
@@ -281,7 +398,10 @@ Celery runs tasks inline during tests and emails are captured in memory, so you 
 | Frontend type-check & build | `npm ci && npm run build` |
 {%- endif %}
 
-`uv.lock` must be committed: CI installs with `uv sync --locked`.
+`uv.lock` must be committed: CI installs with `uv sync --locked`. No job can reach a real LLM:
+the test job writes `.envs/.local/.llm` with `LLM_API_BASE=http://llm.invalid` before it starts
+the stack, and the tests mock every call anyway. Postgres is the `pgvector/pgvector` image from
+`compose.yml`.
 
 {% elif cookiecutter.ci_tool == "gitlab" -%}
 ## Continuous integration
@@ -296,7 +416,9 @@ Celery runs tasks inline during tests and emails are captured in memory, so you 
 | `frontend` | `npm ci && npm run build` |
 {%- endif %}
 
-`uv.lock` must be committed: CI installs with `uv sync --locked`.
+`uv.lock` must be committed: CI installs with `uv sync --locked`. No job can reach a real LLM:
+the `test` job sets `LLM_API_BASE=http://llm.invalid`, and the tests mock every call anyway. The
+Postgres service is `pgvector/pgvector`.
 
 {% endif -%}
 ## Production

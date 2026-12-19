@@ -13,7 +13,7 @@ API     := $(COMPOSE) exec -T api
 
 .DEFAULT_GOAL := help
 .PHONY: help dev up down restart logs ps shell dbshell migrate makemigrations seed \
-        create-superuser test lint format typecheck lock clean \
+        create-superuser reindex reembed test test-live lint format typecheck lock clean \
         prod-up prod-down prod-logs prod-create-superuser
 
 help: ## Show this help
@@ -36,7 +36,6 @@ dev: ## Build & start everything (migrates + seeds automatically)
 {%- if cookiecutter.use_flower == "y" %}
 	@echo "  Flower       http://localhost:$(FLOWER_PORT)"
 {%- endif %}
-	@echo "  Demo login   demo / demo-password"
 	@echo ""
 	@echo "  Next: make create-superuser username=admin password=change-me-please"
 
@@ -78,10 +77,35 @@ create-superuser: ## make create-superuser username=admin password=secret [email
 		(echo "usage: make create-superuser username=admin password=secret [email=you@example.com]"; exit 1)
 	$(API) python -m app.cli create-superuser --username "$(username)" --password "$(password)" $(if $(email),--email "$(email)")
 
+# ---- Knowledge base ------------------------------------------------------------------
+
+reindex: ## Chunk and embed a workspace's documents again: make reindex ws=<workspace id>
+	@test -n "$(ws)" || (echo "usage: make reindex ws=<workspace id>"; exit 1)
+	$(API) python -m app.cli reindex --workspace "$(ws)"
+
+reembed: ## Switch the embedding model and re-embed everything: make reembed model=… dims=…
+	@test -n "$(model)" -a -n "$(dims)" || \
+		(echo "usage: make reembed model=text-embedding-3-large dims=1536"; exit 1)
+	@# 1. A migration that resizes the vector column, if the size changes.
+	$(API) python -m app.cli reembed --prepare --model "$(model)" --dimensions "$(dims)"
+	@# 2. The new settings. Compose recreates the containers, and prestart runs the migration.
+	sed -i.bak -e 's|^LLM_EMBEDDING_MODEL=.*|LLM_EMBEDDING_MODEL=$(model)|' \
+		-e 's|^EMBEDDING_DIMENSIONS=.*|EMBEDDING_DIMENSIONS=$(dims)|' .envs/.local/.backend
+	rm -f .envs/.local/.backend.bak
+	$(COMPOSE) up -d --wait
+	@# 3. Check the model's size, then queue every stale document.
+	$(API) python -m app.cli reembed --model "$(model)" --dimensions "$(dims)"
+	@echo ""
+	@echo "  Commit any new file in backend/alembic/versions/, and set the same two values"
+	@echo "  in .envs/.production/.backend before deploying (see 'Connecting LiteLLM')."
+
 # ---- Quality -------------------------------------------------------------------------
 
 test: ## Run the test-suite: make test [args="-k auth -x"]
 	$(API) pytest $(args)
+
+test-live: ## Smoke-test the real LLM at LLM_API_BASE (skipped when it isn't set)
+	$(API) pytest tests_live $(args)
 
 lint: ## Lint & check formatting
 	$(API) ruff check .

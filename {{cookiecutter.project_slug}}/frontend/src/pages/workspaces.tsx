@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { Suspense, useState, type FormEvent } from "react";
 import { Link, NavLink, Outlet, useNavigate, useOutletContext, useParams } from "react-router";
 import {
   api,
@@ -95,7 +95,9 @@ export function WorkspaceLayout() {
         <NavLink to="members">Members</NavLink>
         {atLeast(w.role, "admin") && <NavLink to="settings">Settings</NavLink>}
       </nav>
-      <Outlet context={w} />
+      <Suspense fallback={<p className="muted page-loading">Loading…</p>}>
+        <Outlet context={w} />
+      </Suspense>
     </section>
   );
 }

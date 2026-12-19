@@ -109,6 +109,69 @@ async def test_complete_goes_through_the_proxy(monkeypatch: pytest.MonkeyPatch) 
     assert kwargs["max_tokens"] == 5
 
 
+async def test_complete_reasons_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = record_calls(monkeypatch, "acompletion", completion_response("hello"))
+    await llm.complete([{"role": "user", "content": "hi"}])
+    assert "reasoning_effort" not in calls[0]
+
+
+def answer_unless_reasoning_is_sent(
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception | None
+) -> list[dict]:
+    """Completions that answer "short" without reasoning_effort, and with it raise `refusal`
+    (or answer too, when it is None)."""
+    calls: list[dict] = []
+
+    async def acompletion(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        if "reasoning_effort" in kwargs and refusal is not None:
+            raise refusal
+        return completion_response("short")
+
+    monkeypatch.setattr(llm.litellm, "acompletion", acompletion)
+    monkeypatch.setattr(llm, "_REASONING_REFUSED", set())
+    return calls
+
+
+async def test_complete_without_reasoning_asks_for_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = answer_unless_reasoning_is_sent(monkeypatch, refusal=None)
+    assert await llm.complete([{"role": "user", "content": "hi"}], reasoning=False) == "short"
+    [call] = calls
+    assert call["reasoning_effort"] == "none"
+
+
+async def test_a_model_that_refuses_reasoning_none_is_asked_without_it_from_then_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = litellm.UnsupportedParamsError(
+        status_code=400, message="reasoning_effort=none is not supported for test-chat"
+    )
+    calls = answer_unless_reasoning_is_sent(monkeypatch, refusal)
+    messages = [{"role": "user", "content": "hi"}]
+
+    assert await llm.complete(messages, reasoning=False) == "short"
+    assert ["reasoning_effort" in c for c in calls] == [True, False]
+    # Remembered for the model: one request next time.
+    assert await llm.complete(messages, reasoning=False) == "short"
+    assert ["reasoning_effort" in c for c in calls] == [True, False, False]
+    # Other models are still asked.
+    await llm.complete(messages, model="other", reasoning=False)
+    assert calls[-2]["reasoning_effort"] == "none"
+
+
+async def test_a_bad_request_for_another_reason_is_raised_and_not_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm, "_REASONING_REFUSED", set())
+    calls = record_calls(
+        monkeypatch, "acompletion", litellm.BadRequestError("credit too low", "m", "anthropic")
+    )
+    with pytest.raises(BadRequest):
+        await llm.complete([{"role": "user", "content": "hi"}], reasoning=False)
+    assert ["reasoning_effort" in c for c in calls] == [True, False]
+    assert not llm._REASONING_REFUSED
+
+
 async def test_proxy_without_a_key_gets_a_placeholder(monkeypatch: pytest.MonkeyPatch) -> None:
     # LiteLLM's proxy client refuses to send a request without a key, even to an open proxy.
     monkeypatch.setattr(settings, "LLM_API_KEY", None)

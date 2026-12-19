@@ -201,15 +201,40 @@ async def complete(
     *,
     model: str | None = None,
     user_id: str | None = None,
+    reasoning: bool = True,
     **params: Any,
 ) -> str:
-    """Return the full text of one non-streamed completion."""
+    """Return the full text of one non-streamed completion.
+
+    `reasoning=False` is for short utility answers (titles, summaries, search queries): it asks
+    the model not to think first (`reasoning_effort="none"`). Thinking counts against
+    `max_tokens`, so a reasoning model can spend a small budget on it and answer nothing. A
+    model or proxy that rejects the parameter gets the request again without it, and isn't
+    asked again in this process.
+    """
+    name = model or settings.LLM_CHAT_MODEL
+    if reasoning or name in _REASONING_REFUSED:
+        return await _complete(messages, name, user_id, **params)
+    try:
+        return await _complete(messages, name, user_id, reasoning_effort="none", **params)
+    except BadRequest:
+        text = await _complete(messages, name, user_id, **params)
+        # Only now: the plain request worked, so the 400 was about the parameter.
+        _REASONING_REFUSED.add(name)
+        logger.info("%s doesn't accept reasoning_effort=none; sending it without", name)
+        return text
+
+
+# Models that rejected reasoning_effort="none" (see `complete`).
+_REASONING_REFUSED: set[str] = set()
+
+
+async def _complete(
+    messages: list[ChatMessage], model: str, user_id: str | None, **params: Any
+) -> str:
     with _translate_errors():
         response = await litellm.acompletion(
-            model=_model(model or settings.LLM_CHAT_MODEL),
-            messages=messages,
-            **_common(user_id),
-            **params,
+            model=_model(model), messages=messages, **_common(user_id), **params
         )
     return response.choices[0].message.content or ""
 

@@ -216,3 +216,8 @@ button.link.danger { color: var(--danger); }
 .hljs-deletion { color: #b31d28; }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
+
+/* Shown while a page's code is downloaded (route-level code splitting). */
+.page-loading {
+  padding: 1.5rem;
+}
