@@ -22,6 +22,7 @@ from app.repositories.refresh_token import RefreshTokenRepository
 from app.repositories.user import UserRepository
 from app.schemas.auth import TokenPair
 from app.schemas.user import UserCreate
+from app.services.workspace import WorkspaceService
 from app.tasks.auth import send_password_reset_email, send_verification_email
 
 
@@ -48,6 +49,8 @@ class AuthService:
             )
         )
         try:
+            # Every account starts with a workspace to upload to.
+            await WorkspaceService(self.session).add_personal(user)
             await self.session.commit()
         except IntegrityError as exc:  # lost a race with a concurrent signup
             await self.session.rollback()

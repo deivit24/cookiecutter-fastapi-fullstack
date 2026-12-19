@@ -100,6 +100,13 @@ services:
     command: ["watchfiles", "--filter", "python", "celery -A app.worker worker -Q default,llm --loglevel=INFO", "app"]
     depends_on: *backend-deps
 
+  # Document parsing and embedding: CPU- and memory-hungry, so it never holds up emails
+  # or titles. Parsers leak memory, so each process is replaced after 50 tasks.
+  worker-ingest:
+    <<: *backend
+    command: ["watchfiles", "--filter", "python", "celery -A app.worker worker -Q ingest --concurrency=2 --max-tasks-per-child=50 --time-limit=900 --soft-time-limit=840 --loglevel=INFO", "app"]
+    depends_on: *backend-deps
+
   beat:
     <<: *backend
     command: ["celery", "-A", "app.worker", "beat", "--loglevel=INFO", "--schedule", "/tmp/celerybeat-schedule"]

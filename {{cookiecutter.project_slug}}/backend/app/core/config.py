@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
     EMAIL_VERIFY_TOKEN_EXPIRE_HOURS: int = 48
     PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 60
+    WORKSPACE_INVITE_EXPIRE_DAYS: int = 7
     REQUIRE_EMAIL_VERIFICATION: bool = True
 
     # Rate limiting (auth endpoints per IP, chat endpoints per user)
@@ -96,6 +97,7 @@ class Settings(BaseSettings):
     RERANK_MODEL: str | None = None  # set to rerank retrieved chunks
     CHUNK_TOKENS: int = 800
     CHUNK_OVERLAP_TOKENS: int = 100
+    EMBEDDING_BATCH_SIZE: int = 64  # texts per embedding request
     MAX_UPLOAD_MB: int = {{ cookiecutter.max_upload_mb }}
 
     @computed_field  # type: ignore[prop-decorator]

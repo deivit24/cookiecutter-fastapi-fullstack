@@ -4,9 +4,12 @@ No test reaches a real model. They patch `litellm` (as `app.core.llm.litellm`) o
 wrapper's own functions; the autouse `unmocked_llm` fixture fails anything left unpatched.
 """
 
+import os
 from typing import Any
 
+import httpx
 import litellm
+import openai
 import pytest
 from httpx import AsyncClient
 
@@ -106,6 +109,20 @@ async def test_stream_chat_yields_chunks(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls[0]["stream_options"] == {"include_usage": True}
 
 
+def _proxy_unreachable() -> Exception:
+    """What LiteLLM raises when a proxy refuses the connection: an InternalServerError
+    caused by the OpenAI SDK's APIConnectionError."""
+    request = httpx.Request("POST", "http://llm.invalid/v1/embeddings")
+    error = litellm.InternalServerError("Connection error.", "litellm_proxy", "m")
+    error.__cause__ = openai.APIConnectionError(request=request)
+    return error
+
+
+def test_token_counting_for_chunks_works_offline() -> None:
+    assert llm.count_text_tokens("hello world") == 2
+    assert "litellm" in os.environ.get("TIKTOKEN_CACHE_DIR", "")
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
@@ -116,6 +133,7 @@ async def test_stream_chat_yields_chunks(monkeypatch: pytest.MonkeyPatch) -> Non
         (litellm.ServiceUnavailableError("down", "openai", "m"), ServiceUnavailable),
         (litellm.APIConnectionError("refused", "openai", "m"), ServiceUnavailable),
         (litellm.InternalServerError("boom", "openai", "m"), BadGateway),
+        (_proxy_unreachable(), ServiceUnavailable),
     ],
 )
 async def test_litellm_errors_become_app_errors(

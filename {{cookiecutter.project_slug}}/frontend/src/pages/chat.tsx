@@ -9,14 +9,21 @@ import {
   type ConversationDetail,
   type ModelList,
   type Page,
+  type Workspace,
 } from "../api";
-import { Link, navigate } from "../router";
+import { Link, useNavigate } from "react-router";
+import { useWorkspaces } from "../queries";
 
 const TITLE_RETRY_MS = 3000; // titles are written by a background task after the first reply
 
 type Streaming = { conversationId: string; assistantId: string | null; abort: AbortController };
 
 export function Chat({ conversationId }: { conversationId: string | null }) {
+  const navigate = useNavigate();
+  const workspaces = useWorkspaces().data ?? [];
+  // New chats: the workspace picked in the composer ("" = none). Existing ones: theirs.
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [conversationWorkspace, setConversationWorkspace] = useState<string | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelList | null>(null);
@@ -68,6 +75,7 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
     if (current && current.conversationId !== conversationId) current.abort.abort();
     if (conversationId === null) {
       setMessages([]);
+      setConversationWorkspace(null);
       return;
     }
     if (justCreated.current === conversationId) return;
@@ -77,6 +85,7 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
         if (stale) return;
         setMessages(detail.messages);
         setModel(detail.model);
+        setConversationWorkspace(detail.workspace_id);
       },
       (e: Error) => {
         if (stale) return;
@@ -95,8 +104,12 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
     setError(null);
     let id = conversationId;
     if (id === null) {
-      const created = await api<Conversation>("/conversations", { method: "POST", json: { model } });
+      const created = await api<Conversation>("/conversations", {
+        method: "POST",
+        json: { model, workspace_id: workspaceId || null },
+      });
       id = created.id;
+      setConversationWorkspace(created.workspace_id);
       justCreated.current = id;
       setConversations((list) => [created, ...list]);
       navigate(`/c/${id}`);
@@ -154,6 +167,14 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
     }
   }
 
+  // A workspace's default model becomes the pick for a new chat in it.
+  function pickWorkspace(id: string) {
+    setWorkspaceId(id);
+    const chosen = workspaces.find((w) => w.id === id);
+    if (chosen?.default_model) setModel(chosen.default_model);
+    else if (models) setModel(models.default);
+  }
+
   async function stop() {
     const current = streamingRef.current;
     if (!current) return;
@@ -204,6 +225,9 @@ export function Chat({ conversationId }: { conversationId: string | null }) {
           models={models?.models ?? []}
           model={model}
           onModel={setModel}
+          workspaces={workspaces}
+          workspaceId={conversationId === null ? workspaceId : (conversationWorkspace ?? "")}
+          onWorkspace={conversationId === null ? (id) => pickWorkspace(id) : null}
           streaming={streaming !== null}
           onSend={send}
           onStop={stop}
@@ -273,12 +297,18 @@ type ComposerProps = {
   models: string[];
   model: string;
   onModel: (model: string) => void;
+  workspaces: Workspace[];
+  workspaceId: string;
+  // Only a new chat picks its workspace; an existing one just shows it.
+  onWorkspace: ((id: string) => void) | null;
   streaming: boolean;
   onSend: (content: string) => Promise<void>;
   onStop: () => void;
 };
 
-function Composer({ models, model, onModel, streaming, onSend, onStop }: ComposerProps) {
+function Composer(props: ComposerProps) {
+  const { models, model, onModel, workspaces, workspaceId, onWorkspace } = props;
+  const { streaming, onSend, onStop } = props;
   const [text, setText] = useState("");
 
   const submit = (event?: FormEvent) => {
@@ -306,11 +336,19 @@ function Composer({ models, model, onModel, streaming, onSend, onStop }: Compose
         autoFocus
       />
       <div className="row">
-        <select value={model} onChange={(e) => onModel(e.target.value)} disabled={streaming}>
-          {options.map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-        </select>
+        <div className="pickers">
+          <select value={model} onChange={(e) => onModel(e.target.value)} disabled={streaming}>
+            {options.map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+          <WorkspacePicker
+            workspaces={workspaces}
+            value={workspaceId}
+            onChange={onWorkspace}
+            disabled={streaming}
+          />
+        </div>
         {streaming ? (
           <button type="button" className="secondary" onClick={onStop}>
             Stop
@@ -322,5 +360,35 @@ function Composer({ models, model, onModel, streaming, onSend, onStop }: Compose
         )}
       </div>
     </form>
+  );
+}
+
+// Which workspace a chat belongs to. Retrieval from its documents comes in a later phase:
+// for now the workspace's system prompt and default model apply.
+function WorkspacePicker(props: {
+  workspaces: Workspace[];
+  value: string;
+  onChange: ((id: string) => void) | null;
+  disabled: boolean;
+}) {
+  const { workspaces, value, onChange, disabled } = props;
+  if (onChange === null) {
+    const name = workspaces.find((w) => w.id === value)?.name;
+    return name ? <span className="muted">Workspace: {name}</span> : null;
+  }
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      disabled={disabled}
+      title="Workspace"
+    >
+      <option value="">No workspace</option>
+      {workspaces.map((w) => (
+        <option key={w.id} value={w.id}>
+          {w.name}
+        </option>
+      ))}
+    </select>
   );
 }

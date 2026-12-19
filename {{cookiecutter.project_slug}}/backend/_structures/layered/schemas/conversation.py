@@ -8,6 +8,7 @@ Temperature = Annotated[float, Field(ge=0, le=2)]
 
 
 class ConversationCreate(BaseModel):
+    workspace_id: uuid.UUID | None = None  # you must be a member; None = a plain chat
     model: str | None = Field(default=None, max_length=255)  # None = LLM_CHAT_MODEL
     system_prompt: str | None = Field(default=None, max_length=20_000)
     temperature: Temperature | None = None
@@ -17,6 +18,7 @@ class ConversationUpdate(BaseModel):
     """Only the fields that are sent change."""
 
     title: str | None = Field(default=None, max_length=255)
+    workspace_id: uuid.UUID | None = None  # null detaches the conversation
     pinned: bool | None = None
     archived: bool | None = None
     model: str | None = Field(default=None, max_length=255)
@@ -28,6 +30,7 @@ class ConversationRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    workspace_id: uuid.UUID | None
     title: str | None
     model: str
     system_prompt: str | None

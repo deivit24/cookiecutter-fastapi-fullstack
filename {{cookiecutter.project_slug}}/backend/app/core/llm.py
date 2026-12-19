@@ -25,11 +25,13 @@ import math
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import httpx
 import litellm
 import openai
+import tiktoken
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -87,9 +89,25 @@ def _to_app_error(exc: openai.APIError) -> AppError:
         return BadRequest("The model rejected the request")
     if isinstance(exc, litellm.AuthenticationError):
         return BadGateway("The LLM provider rejected the configured credentials")
-    if isinstance(exc, litellm.ServiceUnavailableError | litellm.APIConnectionError):
+    if isinstance(exc, litellm.ServiceUnavailableError) or _is_connection_error(exc):
         return ServiceUnavailable("The LLM provider is unavailable")
     return BadGateway("The LLM provider returned an error")
+
+
+def _is_connection_error(exc: BaseException) -> bool:
+    """True if the endpoint couldn't be reached (refused, DNS, timeout).
+
+    Through a proxy, LiteLLM reports a refused connection as an InternalServerError whose
+    cause is the OpenAI SDK's APIConnectionError, so the whole chain is checked.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, openai.APIConnectionError | httpx.TransportError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 @contextmanager
@@ -243,6 +261,26 @@ def count_tokens(messages: list[ChatMessage], *, model: str | None = None) -> in
         return litellm.token_counter(model=model or settings.LLM_CHAT_MODEL, messages=messages)
     except Exception:
         return sum(len(str(m.get("content") or "")) for m in messages) // 4
+
+
+# OpenAI's embedding tokenizer. Other providers' tokenizers differ a little: fine for sizing
+# chunks. LiteLLM ships its data file; importing `default_encoding` points TIKTOKEN_CACHE_DIR
+# there, so counting works offline instead of downloading it on first use.
+TEXT_ENCODING = "cl100k_base"
+
+
+@lru_cache
+def _text_encoding() -> tiktoken.Encoding:
+    try:
+        import litellm.litellm_core_utils.default_encoding  # noqa: F401
+    except ImportError:  # moved in a LiteLLM release: tiktoken downloads the file instead
+        logger.warning("LiteLLM's bundled tokenizer was not found; tiktoken will download it")
+    return tiktoken.get_encoding(TEXT_ENCODING)
+
+
+def count_text_tokens(text: str) -> int:
+    """Tokens in a plain text, used to size document chunks."""
+    return len(_text_encoding().encode(text, disallowed_special=()))
 
 
 def context_window(model: str | None = None) -> int:

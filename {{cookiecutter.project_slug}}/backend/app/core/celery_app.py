@@ -21,8 +21,9 @@ celery_app.conf.update(
     # In tests, run tasks inline so their effects can be asserted.
     task_always_eager=settings.ENVIRONMENT == "test",
     task_eager_propagates=True,
-    # Workers pick queues with -Q: `default,llm` for the main worker (see compose files).
-    # Exact names win over patterns, so the chat cleanup job stays off the LLM queue.
+    # Workers pick queues with -Q: `default,llm` for the main worker and `ingest` for
+    # worker-ingest (see compose files). Exact names win over patterns, so the chat cleanup
+    # job stays off the LLM queue.
     task_routes={
         "chat.purge_orphan_streams": {"queue": "default"},
         "documents.*": {"queue": "ingest"},
@@ -38,6 +39,14 @@ celery_app.conf.update(
         "purge-orphan-streams": {
             "task": "chat.purge_orphan_streams",
             "schedule": crontab(minute="*/5"),
+        },
+        "reap-stuck-documents": {
+            "task": "documents.reap_stuck",
+            "schedule": crontab(minute="*/10"),
+        },
+        "purge-deleted-documents": {
+            "task": "documents.purge_deleted",
+            "schedule": crontab(hour=4, minute=0),
         },
     },
 )

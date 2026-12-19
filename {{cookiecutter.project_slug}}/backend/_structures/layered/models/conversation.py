@@ -24,7 +24,7 @@ class MessageStatus(StrEnum):
 
 
 class Conversation(UUIDPrimaryKey, Timestamps, table=True):
-    """One chat thread, owned by one user. Workspaces (and summaries) come in later phases."""
+    """One chat thread, owned by one user. With a workspace, the user must stay a member."""
 
     __tablename__ = "conversations"
     __table_args__ = (
@@ -36,6 +36,10 @@ class Conversation(UUIDPrimaryKey, Timestamps, table=True):
     )
 
     user_id: uuid.UUID = Field(foreign_key="users.id", ondelete="CASCADE")
+    # None: a plain chat. Retrieval from the workspace's documents comes in phase 4.
+    workspace_id: uuid.UUID | None = Field(
+        default=None, foreign_key="workspaces.id", index=True, ondelete="SET NULL"
+    )
     title: str | None = Field(default=None, max_length=255)
     model: str = Field(max_length=255)
     system_prompt: str | None = Field(default=None, sa_type=Text)

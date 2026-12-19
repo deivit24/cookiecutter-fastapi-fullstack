@@ -3,7 +3,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.core.config import settings
@@ -13,13 +13,24 @@ from app.core.rate_limit import RateLimit
 from app.core.schemas import Message, Page
 from app.core.sse import EventStreamResponse
 from app.deps import CurrentUser, SuperUser, UserRateLimit
+from app.models import DocumentStatus
 from app.schemas import (
+    ChunkRead,
     ConversationCreate,
     ConversationDetail,
     ConversationRead,
     ConversationUpdate,
+    DocumentDetail,
+    DocumentRead,
+    DocumentUpload,
+    DocumentUploadInit,
     EmailRequest,
+    InviteAccept,
+    InviteCreate,
+    InviteRead,
     LLMHealth,
+    MemberRead,
+    MemberUpdate,
     MessageCreate,
     ModelList,
     PasswordChange,
@@ -31,8 +42,19 @@ from app.schemas import (
     UserCreate,
     UserRead,
     UserUpdateMe,
+    WorkspaceCreate,
+    WorkspaceRead,
+    WorkspaceUpdate,
 )
-from app.services import AuthService, ChatService, ConversationService, LLMService, UserService
+from app.services import (
+    AuthService,
+    ChatService,
+    ConversationService,
+    DocumentService,
+    LLMService,
+    UserService,
+    WorkspaceService,
+)
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -188,6 +210,229 @@ async def llm_health(_: SuperUser, response: Response, service: LLMServiceDep) -
     return health
 
 
+workspaces_router = APIRouter(tags=["workspaces"])
+
+
+def get_workspace_service(session: SessionDep) -> WorkspaceService:
+    return WorkspaceService(session)
+
+
+WorkspaceServiceDep = Annotated[WorkspaceService, Depends(get_workspace_service)]
+
+
+@workspaces_router.get("/workspaces", response_model=list[WorkspaceRead])
+async def list_workspaces(user: CurrentUser, service: WorkspaceServiceDep) -> list[WorkspaceRead]:
+    """Workspaces you belong to, with your role: your personal one first."""
+    return await service.list_for_user(user)
+
+
+@workspaces_router.post(
+    "/workspaces", response_model=WorkspaceRead, status_code=status.HTTP_201_CREATED
+)
+async def create_workspace(
+    data: WorkspaceCreate, user: CurrentUser, service: WorkspaceServiceDep
+) -> WorkspaceRead:
+    """A new workspace, owned by you."""
+    return await service.create(user, data)
+
+
+@workspaces_router.get("/workspaces/{workspace_id}", response_model=WorkspaceRead)
+async def get_workspace(
+    workspace_id: uuid.UUID, user: CurrentUser, service: WorkspaceServiceDep
+) -> WorkspaceRead:
+    return await service.read(user, workspace_id)
+
+
+@workspaces_router.patch("/workspaces/{workspace_id}", response_model=WorkspaceRead)
+async def update_workspace(
+    workspace_id: uuid.UUID, data: WorkspaceUpdate, user: CurrentUser, service: WorkspaceServiceDep
+) -> WorkspaceRead:
+    """Name, description, system prompt and default model. Admins and the owner."""
+    return await service.update(user, workspace_id, data)
+
+
+@workspaces_router.delete("/workspaces/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workspace(
+    workspace_id: uuid.UUID, user: CurrentUser, service: WorkspaceServiceDep
+) -> None:
+    """Owner only. Its conversations become plain chats; its files are purged later."""
+    await service.delete(user, workspace_id)
+
+
+@workspaces_router.get("/workspaces/{workspace_id}/members", response_model=list[MemberRead])
+async def list_members(
+    workspace_id: uuid.UUID, user: CurrentUser, service: WorkspaceServiceDep
+) -> list[MemberRead]:
+    return await service.list_members(user, workspace_id)
+
+
+@workspaces_router.patch("/workspaces/{workspace_id}/members/{user_id}", response_model=MemberRead)
+async def update_member(
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: MemberUpdate,
+    user: CurrentUser,
+    service: WorkspaceServiceDep,
+) -> MemberRead:
+    """Change a role. Admins manage editors and viewers; only the owner manages admins."""
+    return await service.update_member(user, workspace_id, user_id, data)
+
+
+@workspaces_router.delete(
+    "/workspaces/{workspace_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def remove_member(
+    workspace_id: uuid.UUID, user_id: uuid.UUID, user: CurrentUser, service: WorkspaceServiceDep
+) -> None:
+    """Remove a member (admins), or leave (your own id)."""
+    await service.remove_member(user, workspace_id, user_id)
+
+
+@workspaces_router.get("/workspaces/{workspace_id}/invites", response_model=list[InviteRead])
+async def list_invites(
+    workspace_id: uuid.UUID, user: CurrentUser, service: WorkspaceServiceDep
+) -> list[InviteRead]:
+    """Invites not yet accepted or expired. Admins and the owner."""
+    return await service.list_invites(user, workspace_id)
+
+
+@workspaces_router.post(
+    "/workspaces/{workspace_id}/invites",
+    response_model=InviteRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(UserRateLimit("workspace-invites", limit=30, window=3600))],
+)
+async def create_invite(
+    workspace_id: uuid.UUID, data: InviteCreate, user: CurrentUser, service: WorkspaceServiceDep
+) -> InviteRead:
+    """Email an invitation link (sent by a Celery task). It replaces older ones to that address."""
+    return await service.invite(user, workspace_id, data)
+
+
+@workspaces_router.delete(
+    "/workspaces/{workspace_id}/invites/{invite_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def revoke_invite(
+    workspace_id: uuid.UUID, invite_id: uuid.UUID, user: CurrentUser, service: WorkspaceServiceDep
+) -> None:
+    await service.revoke_invite(user, workspace_id, invite_id)
+
+
+@workspaces_router.post(
+    "/invites/accept",
+    response_model=WorkspaceRead,
+    dependencies=[Depends(UserRateLimit("invite-accept", limit=20, window=600))],
+)
+async def accept_invite(
+    data: InviteAccept, user: CurrentUser, service: WorkspaceServiceDep
+) -> WorkspaceRead:
+    """Join a workspace with the token from an invitation email sent to your address."""
+    return await service.accept_invite(user, data.token)
+
+
+documents_router = APIRouter(tags=["documents"])
+upload_limit = UserRateLimit("document-uploads", limit=120, window=3600)
+
+
+def get_document_service(session: SessionDep) -> DocumentService:
+    return DocumentService(session)
+
+
+DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
+
+
+@documents_router.get("/workspaces/{workspace_id}/documents", response_model=list[DocumentRead])
+async def list_documents(
+    workspace_id: uuid.UUID,
+    user: CurrentUser,
+    service: DocumentServiceDep,
+    status: DocumentStatus | None = None,
+) -> list[DocumentRead]:
+    """The knowledge base, newest first. Poll it: `progress` shows where processing is."""
+    return await service.list_documents(user, workspace_id, status)
+
+
+@documents_router.post(
+    "/workspaces/{workspace_id}/documents",
+    response_model=DocumentUpload,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(upload_limit)],
+)
+async def init_upload(
+    workspace_id: uuid.UUID,
+    data: DocumentUploadInit,
+    user: CurrentUser,
+    service: DocumentServiceDep,
+) -> DocumentUpload:
+    """Start a direct upload. POST the file to `upload.url` with `upload.fields`, then call
+    `/documents/{id}/complete`. The same file twice in a workspace is a 409."""
+    return await service.init_upload(user, workspace_id, data)
+
+
+@documents_router.post(
+    "/workspaces/{workspace_id}/documents/upload",
+    response_model=DocumentRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(upload_limit)],
+)
+async def upload_document(
+    workspace_id: uuid.UUID, file: UploadFile, user: CurrentUser, service: DocumentServiceDep
+) -> DocumentRead:
+    """Upload through the API in one multipart request (for API clients and scripts).
+
+    Browsers should prefer the direct upload: this one passes the whole file through the API.
+    """
+    return await service.upload_file(
+        user,
+        workspace_id,
+        filename=file.filename or "document",
+        content_type=file.content_type,
+        file=file.file,
+    )
+
+
+@documents_router.post("/documents/{document_id}/complete", response_model=DocumentRead)
+async def complete_upload(
+    document_id: uuid.UUID, user: CurrentUser, service: DocumentServiceDep
+) -> DocumentRead:
+    """The direct upload finished: check the file is in storage and queue its processing."""
+    return await service.complete(user, document_id)
+
+
+@documents_router.get("/documents/{document_id}", response_model=DocumentDetail)
+async def get_document(
+    document_id: uuid.UUID, user: CurrentUser, service: DocumentServiceDep
+) -> DocumentDetail:
+    """The document and a short-lived download link."""
+    return await service.detail(user, document_id)
+
+
+@documents_router.get("/documents/{document_id}/chunks", response_model=Page[ChunkRead])
+async def list_chunks(
+    document_id: uuid.UUID, user: CurrentUser, page: PaginationDep, service: DocumentServiceDep
+) -> Page[ChunkRead]:
+    """How the document was split, in order (for debugging retrieval)."""
+    return await service.list_chunks(user, document_id, limit=page.limit, offset=page.offset)
+
+
+@documents_router.post("/documents/{document_id}/reindex", response_model=DocumentRead)
+async def reindex_document(
+    document_id: uuid.UUID,
+    user: CurrentUser,
+    service: DocumentServiceDep,
+    reparse: Annotated[bool, Query(description="Parse the original file again")] = False,
+) -> DocumentRead:
+    """Chunk and embed again (e.g. after changing CHUNK_TOKENS, or after a failure)."""
+    return await service.reindex(user, document_id, reparse=reparse)
+
+
+@documents_router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_document(
+    document_id: uuid.UUID, user: CurrentUser, service: DocumentServiceDep
+) -> None:
+    await service.delete(user, document_id)
+
+
 conversations_router = APIRouter(prefix="/conversations", tags=["conversations"])
 
 
@@ -210,10 +455,16 @@ async def list_conversations(
     service: ConversationServiceDep,
     archived: bool = False,
     q: Annotated[str | None, Query(max_length=200, description="Search in titles")] = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> Page[ConversationRead]:
     """Your conversations: pinned first, then the most recently active."""
     return await service.list_page(
-        user, archived=archived, query=q, limit=page.limit, offset=page.offset
+        user,
+        archived=archived,
+        query=q,
+        workspace_id=workspace_id,
+        limit=page.limit,
+        offset=page.offset,
     )
 
 

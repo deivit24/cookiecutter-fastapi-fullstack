@@ -17,6 +17,12 @@ class Prompt:
     dropped: int  # older history messages that did not fit
 
 
+def join_prompts(*prompts: str | None) -> str | None:
+    """Workspace then conversation instructions, as one system prompt addition."""
+    text = "\n\n".join(p.strip() for p in prompts if p and p.strip())
+    return text or None
+
+
 def input_budget(model: str) -> int:
     """Tokens the prompt may use: the context window minus room for the answer."""
     window = llm.context_window(model)

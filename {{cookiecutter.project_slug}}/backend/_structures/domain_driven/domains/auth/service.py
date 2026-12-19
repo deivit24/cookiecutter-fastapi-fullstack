@@ -23,6 +23,7 @@ from app.domains.auth.tasks import send_password_reset_email, send_verification_
 from app.domains.users.models import User
 from app.domains.users.repository import UserRepository
 from app.domains.users.schemas import UserCreate
+from app.domains.workspaces.service import WorkspaceService
 
 
 class AuthService:
@@ -48,6 +49,8 @@ class AuthService:
             )
         )
         try:
+            # Every account starts with a workspace to upload to.
+            await WorkspaceService(self.session).add_personal(user)
             await self.session.commit()
         except IntegrityError as exc:  # lost a race with a concurrent signup
             await self.session.rollback()

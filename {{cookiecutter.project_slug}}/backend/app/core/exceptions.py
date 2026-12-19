@@ -36,6 +36,10 @@ class PayloadTooLarge(AppError):
     status_code = 413
 
 
+class UnsupportedMediaType(AppError):
+    status_code = 415
+
+
 class TooManyRequests(AppError):
     status_code = 429
 

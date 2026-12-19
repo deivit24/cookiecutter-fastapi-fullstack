@@ -20,6 +20,7 @@ export type ModelList = { default: string; models: string[] };
 
 export type Conversation = {
   id: string;
+  workspace_id: string | null;
   title: string | null;
   model: string;
   system_prompt: string | null;
@@ -59,6 +60,69 @@ export type ChatEvent =
     }
   | { event: "done"; data: { status: "complete" | "cancelled" } }
   | { event: "error"; data: { message: string; code: string } };
+
+export type Role = "owner" | "admin" | "editor" | "viewer";
+const ROLE_RANK: Record<Role, number> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
+export const atLeast = (role: string | undefined, min: Role) =>
+  role !== undefined && ROLE_RANK[role as Role] >= ROLE_RANK[min];
+
+export type Workspace = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  owner_id: string;
+  is_personal: boolean;
+  default_model: string | null;
+  system_prompt: string | null;
+  role: Role; // yours
+  created_at: string;
+  updated_at: string;
+};
+
+export type Member = {
+  user_id: string;
+  username: string;
+  email: string;
+  full_name: string | null;
+  role: Role;
+  created_at: string;
+};
+
+export type Invite = {
+  id: string;
+  email: string;
+  role: Role;
+  invited_by: string | null;
+  expires_at: string;
+  created_at: string;
+};
+
+export type DocumentStatus = "pending_upload" | "queued" | "processing" | "ready" | "failed";
+
+export type KbDocument = {
+  id: string;
+  workspace_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  status: DocumentStatus;
+  error: string | null;
+  page_count: number | null;
+  token_count: number | null;
+  chunk_count: number;
+  embedding_model: string | null;
+  created_at: string;
+  updated_at: string;
+  progress: { stage: string; done: number; total: number } | null;
+};
+
+// POST /workspaces/{id}/documents: the row, and where the browser uploads the file itself.
+export type DocumentUpload = {
+  document: KbDocument;
+  upload: { url: string; fields: Record<string, string> };
+};
 
 export class ApiError extends Error {
   constructor(
@@ -114,11 +178,15 @@ type Options = {
   method?: string;
   json?: unknown;
   form?: Record<string, string>;
+  formData?: FormData; // multipart; the browser sets the boundary header
   signal?: AbortSignal;
 };
 
 // Sends the request with the access token; on a 401, refreshes the tokens once and retries.
-async function request(path: string, { method = "GET", json, form, signal }: Options): Promise<Response> {
+async function request(
+  path: string,
+  { method = "GET", json, form, formData, signal }: Options,
+): Promise<Response> {
   const send = () => {
     const headers: Record<string, string> = {};
     let body: BodyInit | undefined;
@@ -127,6 +195,8 @@ async function request(path: string, { method = "GET", json, form, signal }: Opt
       body = JSON.stringify(json);
     } else if (form) {
       body = new URLSearchParams(form);
+    } else if (formData) {
+      body = formData;
     }
     if (tokens) headers.Authorization = `Bearer ${tokens.access_token}`;
     return fetch(BASE + path, { method, headers, body, signal });
@@ -192,4 +262,39 @@ export async function logout() {
     );
   }
   setTokens(null);
+}
+
+// Hex SHA-256 of a file, for dedup. crypto.subtle only exists on https:// and localhost.
+export async function sha256(file: File): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// POST a file straight to S3/MinIO with a presigned policy. XMLHttpRequest, because fetch
+// can't report upload progress. No auth header: the signed fields are the permission.
+export function uploadToStorage(
+  target: DocumentUpload["upload"],
+  file: File,
+  onProgress: (fraction: number) => void,
+): Promise<void> {
+  const body = new FormData();
+  for (const [name, value] of Object.entries(target.fields)) body.append(name, value);
+  body.append("file", file); // must come last
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", target.url);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () =>
+      xhr.status < 300
+        ? resolve()
+        : reject(new ApiError(xhr.status, storageError(xhr.responseText) ?? "Upload failed"));
+    xhr.onerror = () => reject(new ApiError(0, "Could not reach the file storage"));
+    xhr.send(body);
+  });
+}
+
+function storageError(xml: string): string | null {
+  const message = /<Message>([^<]*)<\/Message>/.exec(xml)?.[1];
+  return message ? `Upload refused: ${message}` : null;
 }
